@@ -15,7 +15,18 @@ ln -sfn /config/lockdown /var/lib/lockdown
 
 cmd="${1:-}"
 case "$cmd" in
-  serve|pair|enable-encryption|usb-backup)
+  serve)
+    if [ ! -S /var/run/usbmuxd ] && [ -d /dev/bus/usb ] && command -v usbmuxd >/dev/null 2>&1; then
+      (
+        while true; do
+          rm -f /var/run/usbmuxd /var/run/usbmuxd.pid
+          usbmuxd -f >/dev/null 2>&1 || true
+          sleep 2
+        done
+      ) &
+    fi
+    ;;
+  pair|enable-encryption|usb-backup)
     if [ ! -S /var/run/usbmuxd ] && [ -d /dev/bus/usb ] && command -v usbmuxd >/dev/null 2>&1; then
       usbmuxd >/dev/null 2>&1 || true
     fi
