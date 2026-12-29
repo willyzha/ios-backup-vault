@@ -28,7 +28,9 @@
 
   <Config Name="Host udev State (Hot-Plug)" Target="/run/udev" Default="/run/udev" Mode="ro" Description="Read-only host udev runtime state to assist libusb device detection during USB hot-plug." Type="Path" Display="advanced" Required="false" Mask="false">/run/udev</Config>
 
-  <Config Name="Worker Auth Token" Target="WORKER_AUTH_TOKEN" Default="" Mode="" Description="Bearer token required by /status, /backup, and /cancel. Must match WORKER_AUTH_TOKEN in the coordinator secret env." Type="Variable" Display="always" Required="true" Mask="true"></Config>
+  <Config Name="Worker Auth Token" Target="WORKER_AUTH_TOKEN" Default="" Mode="" Description="Bearer token required by /status, /backup, and /cancel when BYPASS_LOCAL_AUTH is false. Must match WORKER_AUTH_TOKEN in the coordinator secret env." Type="Variable" Display="always" Required="true" Mask="true"></Config>
+
+  <Config Name="Bypass Local LAN Auth" Target="BYPASS_LOCAL_AUTH" Default="true" Mode="" Description="Allow passwordless Web UI and API access from private LAN subnets (e.g. 192.168.1.0/24). Set to false to require WORKER_AUTH_TOKEN on every request." Type="Variable" Display="always" Required="false" Mask="false">true</Config>
 
   <Config Name="Configured Devices (Optional Override)" Target="DEVICES" Default="" Mode="" Description="Leave blank when pairing devices via the Web UI or 'iphone-backup pair' (/config/devices.json). Optional comma-separated name=UDID@IP override." Type="Variable" Display="always" Required="false" Mask="false"></Config>
 

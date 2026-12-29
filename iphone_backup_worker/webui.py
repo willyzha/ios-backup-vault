@@ -337,6 +337,7 @@ _INDEX_HTML = """<!doctype html>
     (function () {
       const TOKEN_KEY = "iphone_backup_worker_token";
       let token = sessionStorage.getItem(TOKEN_KEY) || "";
+      let authRequired = true;
       let pollTimer = null;
 
       const $ = (id) => document.getElementById(id);
@@ -361,9 +362,11 @@ _INDEX_HTML = """<!doctype html>
       }
 
       async function api(method, path, body) {
+        const headers = {};
+        if (token) headers["Authorization"] = "Bearer " + token;
         const opts = {
           method,
-          headers: { "Authorization": "Bearer " + token },
+          headers,
           cache: "no-store",
         };
         if (body !== undefined) {
@@ -575,7 +578,7 @@ _INDEX_HTML = """<!doctype html>
       }
 
       async function refreshAll() {
-        if (!token) return;
+        if (authRequired && !token) return;
         try {
           const [st, devs] = await Promise.all([api("GET", "/status"), api("GET", "/api/devices")]);
           renderStatus(st);
@@ -695,14 +698,25 @@ _INDEX_HTML = """<!doctype html>
 
       checkHealth();
       setInterval(checkHealth, 15000);
-      if (token) {
-        api("GET", "/status").then(() => {
-          $("auth-card").classList.add("hidden");
-          $("app").classList.remove("hidden");
-          $("lock-btn").classList.remove("hidden");
-          refreshAll();
-        }).catch(() => {});
-      }
+      fetch("/api/auth-info", { cache: "no-store" })
+        .then((res) => (res.ok ? res.json() : { auth_required: true }))
+        .catch(() => ({ auth_required: true }))
+        .then((info) => {
+          authRequired = info.auth_required !== false;
+          if (!authRequired) {
+            $("auth-card").classList.add("hidden");
+            $("lock-btn").classList.add("hidden");
+            $("app").classList.remove("hidden");
+            refreshAll();
+          } else if (token) {
+            api("GET", "/status").then(() => {
+              $("auth-card").classList.add("hidden");
+              $("app").classList.remove("hidden");
+              $("lock-btn").classList.remove("hidden");
+              refreshAll();
+            }).catch(() => {});
+          }
+        });
     })();
   </script>
 </body>

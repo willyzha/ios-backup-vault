@@ -37,6 +37,7 @@ COPY entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh
 
 ENV PYTHONUNBUFFERED=1
+ENV BYPASS_LOCAL_AUTH=true
 
 EXPOSE 9872
 

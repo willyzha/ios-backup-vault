@@ -1264,3 +1264,114 @@ def test_onboarding_api_end_to_end(tmp_path: Path, monkeypatch: pytest.MonkeyPat
         srv.shutdown()
         srv.server_close()
         thread.join(timeout=2.0)
+
+
+@pytest.mark.parametrize(
+    ("ip_str", "expected"),
+    [
+        ("127.0.0.1", True),
+        ("192.168.1.50", True),
+        ("::ffff:192.168.1.50", True),
+        ("::1", True),
+        ("8.8.8.8", False),
+        ("1.1.1.1", False),
+        ("not-an-ip", False),
+    ],
+)
+def test_is_private_or_loopback(ip_str: str, expected: bool) -> None:
+    assert server._is_private_or_loopback(ip_str) is expected
+
+
+def test_bypass_local_auth_allows_lan_and_blocks_public(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        server.onboarding,
+        "list_usb_devices",
+        lambda timeout=10: [],
+    )
+
+    cfg = _make_config(tmp_path, worker_auth_token="secret-token", bypass_local_auth=True)
+    srv = server.create_server(cfg, host="127.0.0.1", port=0)
+    port = srv.server_address[1]
+    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread.start()
+    try:
+        st, info = _http_req(port, "GET", "/api/auth-info", token=None)
+        assert st == 200
+        assert info == {"auth_required": False}
+
+        st, _ = _http_req(port, "GET", "/status", token=None)
+        assert st == 200
+
+        st, _ = _http_req(port, "GET", "/api/devices", token=None)
+        assert st == 200
+
+        st, _ = _http_req(port, "GET", "/api/usb-devices", token=None)
+        assert st == 200
+
+        st, _ = _http_req(
+            port,
+            "POST",
+            "/api/restic-password",
+            token=None,
+            body=b'{"password":"lan-pw"}',
+        )
+        assert st == 200
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        thread.join(timeout=2.0)
+
+    # Also verify empty token still works on LAN when bypass_local_auth=True
+    cfg_empty = _make_config(tmp_path / "empty", worker_auth_token="", bypass_local_auth=True)
+    srv_empty = server.create_server(cfg_empty, host="127.0.0.1", port=0)
+    port_empty = srv_empty.server_address[1]
+    thread_empty = threading.Thread(target=srv_empty.serve_forever, daemon=True)
+    thread_empty.start()
+    try:
+        st, _ = _http_req(port_empty, "GET", "/status", token=None)
+        assert st == 200
+    finally:
+        srv_empty.shutdown()
+        srv_empty.server_close()
+        thread_empty.join(timeout=2.0)
+
+    # Simulate a public remote IP — bypass MUST be denied
+    orig_client_check = server.WorkerRequestHandler._is_local_bypass_allowed
+    monkeypatch.setattr(
+        server.WorkerRequestHandler,
+        "_is_local_bypass_allowed",
+        lambda self: (
+            False
+            if server._is_private_or_loopback(self.client_address[0])
+            else orig_client_check(self)
+        ),
+    )
+    srv_pub = server.create_server(cfg, host="127.0.0.1", port=0)
+    port_pub = srv_pub.server_address[1]
+    thread_pub = threading.Thread(target=srv_pub.serve_forever, daemon=True)
+    thread_pub.start()
+    try:
+        st, info = _http_req(port_pub, "GET", "/api/auth-info", token=None)
+        assert st == 200
+        assert info == {"auth_required": True}
+
+        st, _ = _http_req(port_pub, "GET", "/status", token=None)
+        assert st == 401
+
+        st, _ = _http_req(port_pub, "GET", "/status", token="secret-token")
+        assert st == 200
+    finally:
+        srv_pub.shutdown()
+        srv_pub.server_close()
+        thread_pub.join(timeout=2.0)
+
+
+def test_bypass_local_auth_from_env() -> None:
+    assert config.WorkerConfig.from_env({}).bypass_local_auth is False
+    assert config.WorkerConfig.from_env({"BYPASS_LOCAL_AUTH": "true"}).bypass_local_auth is True
+    assert config.WorkerConfig.from_env({"BYPASS_LOCAL_AUTH": "1"}).bypass_local_auth is True
+    assert config.WorkerConfig.from_env({"BYPASS_LOCAL_AUTH": "false"}).bypass_local_auth is False
+    with pytest.raises(config.ConfigError):
+        config.WorkerConfig.from_env({"BYPASS_LOCAL_AUTH": "maybe"})

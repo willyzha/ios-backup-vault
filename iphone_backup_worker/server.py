@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hmac
+import ipaddress
 import json
 import logging
 import os
@@ -33,6 +34,17 @@ _T = TypeVar("_T")
 logger = logging.getLogger(__name__)
 
 _MAX_BODY_BYTES = 65536
+
+
+def _is_private_or_loopback(ip_str: str) -> bool:
+    """Return True if ip_str is a private LAN or loopback address."""
+    try:
+        addr = ipaddress.ip_address(ip_str)
+    except ValueError:
+        return False
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        addr = addr.ipv4_mapped
+    return bool(addr.is_private or addr.is_loopback)
 
 
 class InvalidRequestError(ValueError):
@@ -369,7 +381,16 @@ class WorkerRequestHandler(BaseHTTPRequestHandler):
         except BrokenPipeError:
             pass
 
+    def _is_local_bypass_allowed(self) -> bool:
+        if not self.server.config.bypass_local_auth:
+            return False
+        client_ip = self.client_address[0] if self.client_address else ""
+        return _is_private_or_loopback(client_ip)
+
     def _require_bearer_auth(self) -> bool:
+        if self._is_local_bypass_allowed():
+            return True
+
         expected = self.server.config.worker_auth_token
         if not expected:
             self._send_json(HTTPStatus.UNAUTHORIZED, {"error": "unauthorized"})
@@ -415,6 +436,13 @@ class WorkerRequestHandler(BaseHTTPRequestHandler):
 
         if path == "/health":
             self._send_json(HTTPStatus.OK, {"status": "ok"})
+            return
+
+        if path == "/api/auth-info":
+            self._send_json(
+                HTTPStatus.OK,
+                {"auth_required": not self._is_local_bypass_allowed()},
+            )
             return
 
         if path == "/status":

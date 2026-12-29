@@ -73,6 +73,7 @@ class WorkerConfig:
     worker_host: str = "0.0.0.0"
     worker_port: int = 9872
     worker_auth_token: str = ""
+    bypass_local_auth: bool = False
     devices: dict[str, DeviceConfig] = field(default_factory=dict)
     puid: int = 99
     pgid: int = 100
@@ -146,6 +147,7 @@ class WorkerConfig:
             worker_host=env.get("WORKER_HOST", "0.0.0.0"),
             worker_port=_env_int(env, "WORKER_PORT", 9872),
             worker_auth_token=env.get("WORKER_AUTH_TOKEN", ""),
+            bypass_local_auth=_env_bool(env, "BYPASS_LOCAL_AUTH", False),
             devices=devices,
             puid=_env_int(env, "PUID", 99),
             pgid=_env_int(env, "PGID", 100),
@@ -168,6 +170,18 @@ def _env_int(env: dict[str, str], key: str, default: int) -> int:
         return int(str(raw).strip())
     except ValueError as exc:
         raise ConfigError(f"Invalid integer for {key}: {raw!r}") from exc
+
+
+def _env_bool(env: dict[str, str], key: str, default: bool) -> bool:
+    raw = env.get(key)
+    if raw is None or not str(raw).strip():
+        return default
+    val = str(raw).strip().lower()
+    if val in ("1", "true", "yes", "on"):
+        return True
+    if val in ("0", "false", "no", "off"):
+        return False
+    raise ConfigError(f"Invalid boolean for {key}: {raw!r}")
 
 
 def parse_devices_env(raw: str) -> dict[str, DeviceConfig]:

@@ -129,7 +129,7 @@ Only disable **Messages in iCloud** on an iPhone/iPad **after** verifying that l
 - `iphone-backup export-only --name <device> [--with-restic]`
 
 ### Local Web UI (`http://<unraid-ip>:9872/`)
-Open `http://192.168.1.10:9872/` in a browser and unlock with your `WORKER_AUTH_TOKEN` (stored only in `sessionStorage` and sent via `Authorization: Bearer`). From the UI you can:
+Open `http://192.168.1.10:9872/` in a browser. By default the container runs with `BYPASS_LOCAL_AUTH=true`, so requests from private LAN/loopback subnets (e.g. `192.168.1.0/24`) open the Web UI directly with no password prompt. Set `BYPASS_LOCAL_AUTH=false` to require `WORKER_AUTH_TOKEN` on every Web UI and API request (stored only in `sessionStorage` and sent via `Authorization: Bearer`). From the UI you can:
 - Set the one-time `restic` repository passphrase (`0600 /config/secrets/restic.pass`).
 - Scan USB-connected iPhones/iPads and pair + enable Wi-Fi RemotePairing (`/api/usb-devices`, `/api/pair`).
 - Save per-device encryption passwords and enable encrypted backups (`/api/enable-encryption`).
