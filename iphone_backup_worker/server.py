@@ -8,12 +8,16 @@ import logging
 import os
 import signal
 import threading
+from collections.abc import Callable
 from dataclasses import replace
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any
+from typing import Any, TypeVar
+from urllib.parse import unquote
 
+from iphone_backup_worker import onboarding
 from iphone_backup_worker.config import (
+    ConfigError,
     DeviceConfig,
     JobFileLock,
     WorkerConfig,
@@ -22,6 +26,9 @@ from iphone_backup_worker.config import (
 )
 from iphone_backup_worker.inhibit import SleepInhibitManager
 from iphone_backup_worker.runner import BackupRunner, JobResult, make_job_id, utc_now_iso
+from iphone_backup_worker.webui import render_index_html
+
+_T = TypeVar("_T")
 
 logger = logging.getLogger(__name__)
 
@@ -69,18 +76,59 @@ class JobManager:
         self._cancel_event: threading.Event | None = None
         self._worker_thread: threading.Thread | None = None
         self._active_file_lock: JobFileLock | None = None
+        self._onboarding_active: str | None = None
+
+    def reload_devices(self) -> None:
+        with self._lock:
+            onboarding.reload_devices_from_disk(self.config)
+
+    def run_onboarding_action(self, action_name: str, fn: Callable[[], _T]) -> _T:
+        with self._lock:
+            if self._current_job is not None:
+                raise JobConflictError(self._current_job.device, self._current_job.job_id)
+            if self._onboarding_active is not None:
+                raise JobConflictError(None, self._onboarding_active)
+
+            file_lock = JobFileLock(self.config.job_lock_path)
+            if not file_lock.acquire():
+                holder = file_lock.read_metadata()
+                raise JobConflictError(holder.get("device"), holder.get("job_id"))
+
+            file_lock.write_metadata(
+                {
+                    "holder": action_name,
+                    "pid": str(os.getpid()),
+                }
+            )
+            self._onboarding_active = action_name
+            self._active_file_lock = file_lock
+
+        try:
+            return fn()
+        finally:
+            try:
+                file_lock.release()
+            finally:
+                with self._lock:
+                    self._onboarding_active = None
+                    self._active_file_lock = None
 
     def get_status(self) -> dict[str, Any]:
         with self._lock:
+            try:
+                onboarding.reload_devices_from_disk(self.config)
+            except ConfigError as exc:
+                logger.warning("Failed reloading devices.json during status: %s", exc)
             current = self._current_job.to_dict() if self._current_job is not None else None
             last = self._last_job.to_dict() if self._last_job is not None else None
-            busy = self._current_job is not None
+            busy = self._current_job is not None or self._onboarding_active is not None
+            devices = self.config.configured_device_names()
         return {
             "state": "running" if busy else "idle",
             "busy": busy,
             "current_job": current,
             "last_job": last,
-            "configured_devices": self.config.configured_device_names(),
+            "configured_devices": devices,
             "inhibit_active": self.inhibit_manager.is_active,
         }
 
@@ -89,6 +137,9 @@ class JobManager:
         device_name: str,
         ip_hint: str | None = None,
         passcode_wait_timeout: int | None = None,
+        usb_mode: bool = False,
+        export_only: bool = False,
+        with_restic: bool = False,
     ) -> dict[str, str]:
         try:
             safe_name = validate_device_name(device_name)
@@ -103,7 +154,9 @@ class JobManager:
         else:
             wait_timeout = self.config.passcode_wait_timeout
 
-        device = self.config.devices.get(safe_name)
+        with self._lock:
+            onboarding.reload_devices_from_disk(self.config)
+            device = self.config.devices.get(safe_name)
         if device is None:
             raise UnknownDeviceError(safe_name)
 
@@ -118,6 +171,8 @@ class JobManager:
         with self._lock:
             if self._current_job is not None:
                 raise JobConflictError(self._current_job.device, self._current_job.job_id)
+            if self._onboarding_active is not None:
+                raise JobConflictError(None, self._onboarding_active)
 
             file_lock = JobFileLock(self.config.job_lock_path)
             if not file_lock.acquire():
@@ -134,6 +189,7 @@ class JobManager:
                 }
             )
 
+            initial_stage = "export" if export_only else ("backup" if usb_mode else "tunnel")
             cancel_event = threading.Event()
             self._cancel_event = cancel_event
             self._active_file_lock = file_lock
@@ -146,14 +202,23 @@ class JobManager:
                 started_at=utc_now_iso(),
                 finished_at=None,
                 duration_seconds=0,
-                stage="tunnel",
+                stage=initial_stage,
                 backup_bytes=None,
                 export_messages_count=None,
             )
 
             thread = threading.Thread(
                 target=self._run_job_thread,
-                args=(device, job_id, cancel_event, wait_timeout, file_lock),
+                args=(
+                    device,
+                    job_id,
+                    cancel_event,
+                    wait_timeout,
+                    file_lock,
+                    usb_mode,
+                    export_only,
+                    with_restic,
+                ),
                 name=f"backup-job-{job_id}",
                 daemon=True,
             )
@@ -178,18 +243,30 @@ class JobManager:
         cancel_event: threading.Event,
         wait_timeout: int,
         file_lock: JobFileLock,
+        usb_mode: bool = False,
+        export_only: bool = False,
+        with_restic: bool = False,
     ) -> None:
         result: JobResult | None = None
         try:
             self.inhibit_manager.acquire()
-            result = self.runner.run_backup_job(
-                device=device,
-                job_id=job_id,
-                cancel_event=cancel_event,
-                passcode_wait_timeout=wait_timeout,
-                usb_mode=False,
-                stage_callback=lambda stage: self._update_stage(job_id, stage),
-            )
+            if export_only:
+                result = self.runner.run_export_only(
+                    device_name=device.name,
+                    job_id=job_id,
+                    cancel_event=cancel_event,
+                    with_restic=with_restic,
+                    udid=device.udid,
+                )
+            else:
+                result = self.runner.run_backup_job(
+                    device=device,
+                    job_id=job_id,
+                    cancel_event=cancel_event,
+                    passcode_wait_timeout=wait_timeout,
+                    usb_mode=usb_mode,
+                    stage_callback=lambda stage: self._update_stage(job_id, stage),
+                )
         except Exception as exc:
             logger.exception("Unhandled error in backup thread for %s", job_id)
             with self._lock:
@@ -267,6 +344,19 @@ class WorkerRequestHandler(BaseHTTPRequestHandler):
     def log_message(self, format: str, *args: object) -> None:
         logger.info("%s - %s", self.address_string(), format % args)
 
+    def _send_html(self, status: int, html: str) -> None:
+        body = html.encode("utf-8")
+        try:
+            self.send_response(status)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(body)
+        except BrokenPipeError:
+            pass
+
     def _send_json(self, status: int, payload: dict[str, Any]) -> None:
         body = json.dumps(payload).encode("utf-8")
         try:
@@ -319,6 +409,10 @@ class WorkerRequestHandler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         path = self.path.split("?", 1)[0]
+        if path in ("/", "/index.html"):
+            self._send_html(HTTPStatus.OK, render_index_html())
+            return
+
         if path == "/health":
             self._send_json(HTTPStatus.OK, {"status": "ok"})
             return
@@ -329,11 +423,254 @@ class WorkerRequestHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.OK, self.server.manager.get_status())
             return
 
+        if path == "/api/devices":
+            if not self._require_bearer_auth():
+                return
+            try:
+                payload = onboarding.describe_devices(self.server.config)
+            except ConfigError as exc:
+                self._send_json(
+                    HTTPStatus.INTERNAL_SERVER_ERROR,
+                    {"error": "config_error", "message": str(exc)},
+                )
+                return
+            self._send_json(HTTPStatus.OK, payload)
+            return
+
+        if path == "/api/usb-devices":
+            if not self._require_bearer_auth():
+                return
+            self._send_json(HTTPStatus.OK, {"devices": onboarding.list_usb_devices()})
+            return
+
         self._send_json(HTTPStatus.NOT_FOUND, {"error": "not_found"})
+
+    def do_DELETE(self) -> None:
+        path = self.path.split("?", 1)[0]
+        prefix = "/api/devices/"
+        if not path.startswith(prefix):
+            self._send_json(HTTPStatus.NOT_FOUND, {"error": "not_found"})
+            return
+
+        if not self._require_bearer_auth():
+            return
+
+        raw_name = unquote(path[len(prefix) :])
+        try:
+            safe_name = validate_device_name(raw_name)
+        except ValueError as exc:
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"error": "invalid_request", "message": str(exc)},
+            )
+            return
+
+        try:
+            deleted = self.server.manager.run_onboarding_action(
+                f"delete:{safe_name}",
+                lambda: onboarding.delete_device(self.server.config, safe_name),
+            )
+        except JobConflictError as exc:
+            self._send_json(
+                HTTPStatus.CONFLICT,
+                {
+                    "error": "job_already_running",
+                    "current_device": exc.current_device,
+                    "job_id": exc.job_id,
+                },
+            )
+            return
+        except ConfigError as exc:
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"error": "invalid_request", "message": str(exc)},
+            )
+            return
+
+        if not deleted:
+            self._send_json(
+                HTTPStatus.NOT_FOUND,
+                {"error": "unknown_device", "device": safe_name},
+            )
+            return
+        self._send_json(HTTPStatus.OK, {"deleted": safe_name})
+
+    def _handle_restic_password(self) -> None:
+        try:
+            body = self._read_json_body()
+            password = body.get("password")
+            if not isinstance(password, str) or not password.strip():
+                raise InvalidRequestError("Missing or empty 'password' field")
+            overwrite = body.get("overwrite", False)
+            if not isinstance(overwrite, bool):
+                raise InvalidRequestError("'overwrite' field must be a boolean")
+            onboarding.save_restic_password(
+                self.server.config, password=password, overwrite=overwrite
+            )
+            self._send_json(HTTPStatus.OK, {"status": "saved"})
+        except InvalidRequestError as exc:
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"error": "invalid_request", "message": str(exc)},
+            )
+        except ConfigError as exc:
+            self._send_json(
+                HTTPStatus.CONFLICT,
+                {"error": "already_configured", "message": str(exc)},
+            )
+        except ValueError as exc:
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"error": "invalid_request", "message": str(exc)},
+            )
+
+    def _handle_pair(self) -> None:
+        try:
+            body = self._read_json_body()
+            name = body.get("name")
+            if not isinstance(name, str):
+                raise InvalidRequestError("Missing or non-string 'name' field")
+            ip = body.get("ip")
+            if ip is not None and not isinstance(ip, str):
+                raise InvalidRequestError("'ip' field must be a string")
+            udid = body.get("udid")
+            if udid is not None and not isinstance(udid, str):
+                raise InvalidRequestError("'udid' field must be a string")
+
+            device = self.server.manager.run_onboarding_action(
+                f"pair:{name}",
+                lambda: onboarding.pair_usb_device(self.server.config, name=name, ip=ip, udid=udid),
+            )
+            self._send_json(
+                HTTPStatus.OK,
+                {
+                    "status": "paired",
+                    "device": {"name": device.name, "udid": device.udid, "ip": device.ip},
+                },
+            )
+        except (InvalidRequestError, ValueError) as exc:
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"error": "invalid_request", "message": str(exc)},
+            )
+        except JobConflictError as exc:
+            self._send_json(
+                HTTPStatus.CONFLICT,
+                {
+                    "error": "job_already_running",
+                    "current_device": exc.current_device,
+                    "job_id": exc.job_id,
+                },
+            )
+        except onboarding.OnboardingError as exc:
+            self._send_json(
+                HTTPStatus.UNPROCESSABLE_ENTITY,
+                {"error": "onboarding_failed", "message": str(exc)},
+            )
+
+    def _handle_enable_encryption(self) -> None:
+        try:
+            body = self._read_json_body()
+            name = body.get("name")
+            if not isinstance(name, str):
+                raise InvalidRequestError("Missing or non-string 'name' field")
+            password = body.get("password")
+            if password is not None and not isinstance(password, str):
+                raise InvalidRequestError("'password' field must be a string")
+            overwrite = body.get("overwrite", False)
+            if not isinstance(overwrite, bool):
+                raise InvalidRequestError("'overwrite' field must be a boolean")
+            udid = body.get("udid")
+            if udid is not None and not isinstance(udid, str):
+                raise InvalidRequestError("'udid' field must be a string")
+
+            result = self.server.manager.run_onboarding_action(
+                f"enable-encryption:{name}",
+                lambda: onboarding.configure_device_encryption(
+                    self.server.config,
+                    name=name,
+                    password=password,
+                    overwrite=overwrite,
+                    udid=udid,
+                ),
+            )
+            self._send_json(HTTPStatus.OK, result)
+        except (InvalidRequestError, ValueError) as exc:
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"error": "invalid_request", "message": str(exc)},
+            )
+        except ConfigError as exc:
+            self._send_json(
+                HTTPStatus.CONFLICT,
+                {"error": "config_conflict", "message": str(exc)},
+            )
+        except JobConflictError as exc:
+            self._send_json(
+                HTTPStatus.CONFLICT,
+                {
+                    "error": "job_already_running",
+                    "current_device": exc.current_device,
+                    "job_id": exc.job_id,
+                },
+            )
+        except onboarding.OnboardingError as exc:
+            self._send_json(
+                HTTPStatus.UNPROCESSABLE_ENTITY,
+                {"error": "onboarding_failed", "message": str(exc)},
+            )
+
+    def _handle_update_ip(self) -> None:
+        try:
+            body = self._read_json_body()
+            name = body.get("name")
+            if not isinstance(name, str):
+                raise InvalidRequestError("Missing or non-string 'name' field")
+            ip = body.get("ip")
+            if ip is not None and not isinstance(ip, str):
+                raise InvalidRequestError("'ip' field must be a string")
+
+            device = self.server.manager.run_onboarding_action(
+                f"update-ip:{name}",
+                lambda: onboarding.update_device_ip(self.server.config, name=name, ip=ip),
+            )
+            self._send_json(
+                HTTPStatus.OK,
+                {
+                    "device": {"name": device.name, "udid": device.udid, "ip": device.ip},
+                },
+            )
+        except (InvalidRequestError, ValueError, ConfigError) as exc:
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"error": "invalid_request", "message": str(exc)},
+            )
+        except KeyError as exc:
+            self._send_json(
+                HTTPStatus.NOT_FOUND,
+                {"error": "unknown_device", "device": exc.args[0]},
+            )
+        except JobConflictError as exc:
+            self._send_json(
+                HTTPStatus.CONFLICT,
+                {
+                    "error": "job_already_running",
+                    "current_device": exc.current_device,
+                    "job_id": exc.job_id,
+                },
+            )
 
     def do_POST(self) -> None:
         path = self.path.split("?", 1)[0]
-        if path not in ("/backup", "/cancel"):
+        known_posts = (
+            "/backup",
+            "/cancel",
+            "/api/restic-password",
+            "/api/pair",
+            "/api/enable-encryption",
+            "/api/devices/update-ip",
+        )
+        if path not in known_posts:
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "not_found"})
             return
 
@@ -343,6 +680,22 @@ class WorkerRequestHandler(BaseHTTPRequestHandler):
         if path == "/cancel":
             status, payload = self.server.manager.cancel_active_job()
             self._send_json(status, payload)
+            return
+
+        if path == "/api/restic-password":
+            self._handle_restic_password()
+            return
+
+        if path == "/api/pair":
+            self._handle_pair()
+            return
+
+        if path == "/api/enable-encryption":
+            self._handle_enable_encryption()
+            return
+
+        if path == "/api/devices/update-ip":
+            self._handle_update_ip()
             return
 
         try:
@@ -355,11 +708,26 @@ class WorkerRequestHandler(BaseHTTPRequestHandler):
             if ip_hint is not None and not isinstance(ip_hint, str):
                 raise InvalidRequestError("'ip' field must be a string")
 
+            usb_mode = body.get("usb_mode", False)
+            if not isinstance(usb_mode, bool):
+                raise InvalidRequestError("'usb_mode' field must be a boolean")
+
+            export_only = body.get("export_only", False)
+            if not isinstance(export_only, bool):
+                raise InvalidRequestError("'export_only' field must be a boolean")
+
+            with_restic = body.get("with_restic", False)
+            if not isinstance(with_restic, bool):
+                raise InvalidRequestError("'with_restic' field must be a boolean")
+
             timeout = body.get("passcode_wait_timeout")
             payload = self.server.manager.start_backup(
                 device_name=device,
                 ip_hint=ip_hint,
                 passcode_wait_timeout=timeout,
+                usb_mode=usb_mode,
+                export_only=export_only,
+                with_restic=with_restic,
             )
             self._send_json(HTTPStatus.ACCEPTED, payload)
         except InvalidRequestError as exc:

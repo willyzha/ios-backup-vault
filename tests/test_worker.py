@@ -1015,3 +1015,252 @@ def test_cli_usb_backup_and_export_only_lock_and_inhibit(
         rc_busy = cli.main(["export-only", "--name", "willy-iphone"])
     assert rc_busy == 1
     assert "already running" in stderr_buf.getvalue()
+
+
+def test_webui_index_and_onboarding_auth_required(tmp_path: Path) -> None:
+    cfg = _make_config(tmp_path, worker_auth_token="super-secret-api-token")
+    srv = server.create_server(cfg, host="127.0.0.1", port=0)
+    port = srv.server_address[1]
+    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread.start()
+    try:
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5.0)
+        conn.request("GET", "/")
+        resp = conn.getresponse()
+        body = resp.read().decode("utf-8")
+        conn.close()
+
+        assert resp.status == 200
+        assert "text/html" in (resp.getheader("Content-Type") or "")
+        assert resp.getheader("Cache-Control") == "no-store"
+        assert "iPhone Backup Worker" in body
+        assert "super-secret-api-token" not in body
+
+        for method, path, payload in (
+            ("GET", "/api/devices", None),
+            ("GET", "/api/usb-devices", None),
+            ("POST", "/api/restic-password", b'{"password":"pw"}'),
+            ("POST", "/api/pair", b'{"name":"new-phone"}'),
+            ("POST", "/api/enable-encryption", b'{"name":"willy-iphone","password":"pw"}'),
+            ("POST", "/api/devices/update-ip", b'{"name":"willy-iphone","ip":"192.168.1.55"}'),
+            ("DELETE", "/api/devices/willy-iphone", None),
+        ):
+            status, _ = _http_req(port, method, path, token=None, body=payload)
+            assert status == 401, f"{method} {path} should require Bearer token"
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        thread.join(timeout=2.0)
+
+
+def test_onboarding_api_end_to_end(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from iphone_backup_worker import onboarding
+
+    cfg = _make_config(tmp_path, devices={})
+    token = cfg.worker_auth_token
+
+    # Seed existing backup folder to prove DELETE does not remove disk data
+    preserved = cfg.device_backup_root("ipad-air") / "latest" / "keep.txt"
+    preserved.parent.mkdir(parents=True, exist_ok=True)
+    preserved.write_text("keep-me", encoding="utf-8")
+
+    # Mock USB listing
+    def _fake_subprocess_run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        if cmd[:3] == ["pymobiledevice3", "usbmux", "list"]:
+            payload = json.dumps(
+                [
+                    {
+                        "Identifier": "00008130-AAAABBBBCCCCDDDD",
+                        "ConnectionType": "USB",
+                        "DeviceName": "Family iPad",
+                        "ProductType": "iPad14,8",
+                        "ProductVersion": "18.2",
+                    },
+                    {
+                        "Identifier": "00008130-1111222233334444",
+                        "ConnectionType": "Network",
+                        "DeviceName": "Old Net",
+                    },
+                ]
+            )
+            return subprocess.CompletedProcess(cmd, 0, stdout=payload, stderr="")
+        return subprocess.CompletedProcess(cmd, 0, stdout="ok", stderr="")
+
+    monkeypatch.setattr(onboarding.subprocess, "run", _fake_subprocess_run)
+    monkeypatch.setattr(
+        onboarding,
+        "detect_usb_udid",
+        lambda preferred=None: preferred or "00008130-AAAABBBBCCCCDDDD",
+    )
+    monkeypatch.setattr(onboarding, "enable_device_encryption", lambda **_kwargs: True)
+
+    recorded_jobs: list[tuple[str, bool, bool]] = []
+
+    class _MockOnboardingRunner:
+        def run_backup_job(
+            self,
+            device: config.DeviceConfig,
+            job_id: str,
+            cancel_event: threading.Event,
+            passcode_wait_timeout: int | None = None,
+            usb_mode: bool = False,
+            stage_callback: object = None,
+        ) -> runner.JobResult:
+            _ = (cancel_event, passcode_wait_timeout, stage_callback)
+            recorded_jobs.append(("backup", usb_mode, False))
+            return runner.JobResult(
+                job_id=job_id,
+                device=device.name,
+                status="succeeded",
+                error_code=None,
+                error_message=None,
+                started_at="2026-12-29T06:00:00Z",
+                finished_at="2026-12-29T06:00:01Z",
+                duration_seconds=1,
+                stage="done",
+                backup_bytes=7,
+            )
+
+        def run_export_only(
+            self,
+            device_name: str,
+            job_id: str,
+            cancel_event: threading.Event,
+            with_restic: bool = False,
+            udid: str | None = None,
+        ) -> runner.JobResult:
+            _ = (cancel_event, udid)
+            recorded_jobs.append(("export", False, with_restic))
+            return runner.JobResult(
+                job_id=job_id,
+                device=device_name,
+                status="succeeded",
+                error_code=None,
+                error_message=None,
+                started_at="2026-12-29T06:00:00Z",
+                finished_at="2026-12-29T06:00:01Z",
+                duration_seconds=1,
+                stage="done",
+                backup_bytes=7,
+            )
+
+    mgr = server.JobManager(cfg, runner=_MockOnboardingRunner())  # type: ignore[arg-type]
+    srv = server.create_server(cfg, host="127.0.0.1", port=0, manager=mgr)
+    port = srv.server_address[1]
+    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread.start()
+    try:
+        # 1. USB scan sorts USB before Network
+        st, data = _http_req(port, "GET", "/api/usb-devices", token=token)
+        assert st == 200
+        usb_list = data["devices"]
+        assert isinstance(usb_list, list) and len(usb_list) == 2
+        assert usb_list[0]["connection_type"] == "USB"
+        assert usb_list[0]["udid"] == "00008130-AAAABBBBCCCCDDDD"
+
+        # 2. Restic password write (0600) + overwrite guard
+        st, _ = _http_req(
+            port, "POST", "/api/restic-password", token=token, body=b'{"password":"restic-pw-1"}'
+        )
+        assert st == 200
+        assert stat.S_IMODE(cfg.restic_password_file.stat().st_mode) == 0o600
+
+        st, _ = _http_req(
+            port, "POST", "/api/restic-password", token=token, body=b'{"password":"restic-pw-2"}'
+        )
+        assert st == 409
+
+        st, _ = _http_req(
+            port,
+            "POST",
+            "/api/restic-password",
+            token=token,
+            body=b'{"password":"restic-pw-2","overwrite":true}',
+        )
+        assert st == 200
+
+        # 3. Pair persists devices.json and hot-reloads without restart
+        st, data = _http_req(
+            port,
+            "POST",
+            "/api/pair",
+            token=token,
+            body=b'{"name":"ipad-air","ip":"192.168.1.51"}',
+        )
+        assert st == 200
+        assert data["status"] == "paired"
+        assert cfg.devices_json_path.is_file()
+        assert "ipad-air" in cfg.devices
+
+        # 4. Pair returns 409 while job lock is held externally
+        with config.acquire_job_lock(cfg.job_lock_path):
+            st, _ = _http_req(
+                port, "POST", "/api/pair", token=token, body=b'{"name":"other-phone"}'
+            )
+            assert st == 409
+
+        # 5. Enable encryption saves 0600 password & never leaks via GET /api/devices
+        st, data = _http_req(
+            port,
+            "POST",
+            "/api/enable-encryption",
+            token=token,
+            body=b'{"name":"ipad-air","password":"ios-secret-never-leak"}',
+        )
+        assert st == 200
+        assert data["newly_enabled"] is True
+        assert stat.S_IMODE(cfg.device_pass_path("ipad-air").stat().st_mode) == 0o600
+
+        st, data = _http_req(port, "GET", "/api/devices", token=token)
+        assert st == 200
+        raw_devices = json.dumps(data)
+        assert "ios-secret-never-leak" not in raw_devices
+        assert "restic-pw-2" not in raw_devices
+        assert data["restic_password_configured"] is True
+        dev_entry = data["devices"][0]  # type: ignore[index]
+        assert dev_entry["name"] == "ipad-air"
+        assert dev_entry["has_backup_password"] is True
+
+        # 6. Update IP
+        st, data = _http_req(
+            port,
+            "POST",
+            "/api/devices/update-ip",
+            token=token,
+            body=b'{"name":"ipad-air","ip":"192.168.1.61"}',
+        )
+        assert st == 200
+        assert data["device"]["ip"] == "192.168.1.61"  # type: ignore[index]
+
+        # 7. POST /backup supports usb_mode and export_only
+        st, _ = _http_req(
+            port,
+            "POST",
+            "/backup",
+            token=token,
+            body=b'{"device":"ipad-air","usb_mode":true}',
+        )
+        assert st == 202
+        mgr.shutdown(wait_timeout=2.0)
+
+        st, _ = _http_req(
+            port,
+            "POST",
+            "/backup",
+            token=token,
+            body=b'{"device":"ipad-air","export_only":true,"with_restic":true}',
+        )
+        assert st == 202
+        mgr.shutdown(wait_timeout=2.0)
+        assert recorded_jobs == [("backup", True, False), ("export", False, True)]
+
+        # 8. DELETE removes registry entry without deleting backup files on disk
+        st, data = _http_req(port, "DELETE", "/api/devices/ipad-air", token=token)
+        assert st == 200
+        assert data == {"deleted": "ipad-air"}
+        assert "ipad-air" not in cfg.devices
+        assert preserved.read_text(encoding="utf-8") == "keep-me"
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        thread.join(timeout=2.0)

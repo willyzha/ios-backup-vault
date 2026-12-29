@@ -128,8 +128,23 @@ Only disable **Messages in iCloud** on an iPhone/iPad **after** verifying that l
 - `iphone-backup usb-backup --name <device>`
 - `iphone-backup export-only --name <device> [--with-restic]`
 
+### Local Web UI (`http://<unraid-ip>:9872/`)
+Open `http://192.168.1.10:9872/` in a browser and unlock with your `WORKER_AUTH_TOKEN` (stored only in `sessionStorage` and sent via `Authorization: Bearer`). From the UI you can:
+- Set the one-time `restic` repository passphrase (`0600 /config/secrets/restic.pass`).
+- Scan USB-connected iPhones/iPads and pair + enable Wi-Fi RemotePairing (`/api/usb-devices`, `/api/pair`).
+- Save per-device encryption passwords and enable encrypted backups (`/api/enable-encryption`).
+- Edit static LAN IPs, trigger **USB Backup**, **Wi-Fi Backup**, or **Export HTML**, remove devices from the registry (keeping backup files on disk), and copy ready-made `kir-pi` / `dhcp.nix` snippets.
+
 ### HTTP API (`0.0.0.0:9872`)
+- `GET /` (unauthenticated static UI shell; zero secrets embedded)
 - `GET /health` (unauthenticated) -> `200 {"status": "ok"}`
 - `GET /status` (`Authorization: Bearer <WORKER_AUTH_TOKEN>`) -> worker & job state
-- `POST /backup` (`Authorization: Bearer <WORKER_AUTH_TOKEN>`, JSON `{"device": "..."}`) -> `202` / `404` / `409`
+- `GET /api/devices` (Bearer) -> non-secret device readiness & backup size summary
+- `GET /api/usb-devices` (Bearer) -> attached USB/usbmux iOS devices
+- `POST /api/restic-password` (Bearer, `{"password": "...", "overwrite": false}`) -> saves `0600` restic password
+- `POST /api/pair` (Bearer, `{"name": "...", "ip": "...", "udid": "..."}`) -> USB pair + Wi-Fi enable + hot-reload
+- `POST /api/enable-encryption` (Bearer, `{"name": "...", "password": "...", "overwrite": false}`) -> saves `0600` backup password + enables encryption
+- `POST /api/devices/update-ip` (Bearer, `{"name": "...", "ip": "..."}`) -> updates device LAN IP
+- `DELETE /api/devices/<name>` (Bearer) -> unregisters device (preserves backup files)
+- `POST /backup` (`Authorization: Bearer <WORKER_AUTH_TOKEN>`, JSON `{"device": "...", "usb_mode": false, "export_only": false, "with_restic": false}`) -> `202` / `404` / `409`
 - `POST /cancel` (`Authorization: Bearer <WORKER_AUTH_TOKEN>`) -> `202` / `200`

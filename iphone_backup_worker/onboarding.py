@@ -1,0 +1,409 @@
+"""Shared USB onboarding, device registry, and secret management helpers."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import inspect
+import json
+import logging
+import subprocess
+from pathlib import Path
+from typing import Any
+
+from iphone_backup_worker.config import (
+    ConfigError,
+    DeviceConfig,
+    WorkerConfig,
+    load_devices_json,
+    read_device_passcode,
+    save_devices_json,
+    validate_device_name,
+    write_secret_file,
+)
+from iphone_backup_worker.runner import compute_dir_size, has_existing_backup
+
+logger = logging.getLogger(__name__)
+
+
+class OnboardingError(RuntimeError):
+    """Raised when USB pairing, encryption setup, or device management fails."""
+
+
+async def _maybe_await(value: Any) -> Any:
+    if inspect.isawaitable(value):
+        return await value
+    return value
+
+
+async def _close_maybe_async(obj: Any) -> None:
+    if obj is None:
+        return
+    aclose = getattr(obj, "aclose", None)
+    if callable(aclose):
+        await _maybe_await(aclose())
+        return
+    close = getattr(obj, "close", None)
+    if callable(close):
+        await _maybe_await(close())
+
+
+async def _open_resource(stack: contextlib.AsyncExitStack, obj: Any) -> Any:
+    if obj is None:
+        return None
+    if hasattr(obj, "__aenter__") and hasattr(obj, "__aexit__"):
+        return await stack.enter_async_context(obj)
+    if hasattr(obj, "__enter__") and hasattr(obj, "__exit__"):
+        return stack.enter_context(obj)
+    connect = getattr(obj, "connect", None)
+    if callable(connect):
+        await _maybe_await(connect())
+    stack.push_async_callback(_close_maybe_async, obj)
+    return obj
+
+
+def list_usb_devices(timeout: int = 10) -> list[dict[str, str]]:
+    """List currently attached USB/usbmux iOS devices via pymobiledevice3."""
+    try:
+        proc = subprocess.run(
+            ["pymobiledevice3", "usbmux", "list", "--no-color"],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        logger.warning("Failed listing usbmux devices: %s", exc)
+        return []
+
+    if proc.returncode != 0 or not proc.stdout.strip():
+        return []
+
+    try:
+        entries = json.loads(proc.stdout)
+    except json.JSONDecodeError:
+        return []
+
+    if not isinstance(entries, list):
+        return []
+
+    devices: list[dict[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        udid = str(entry.get("Identifier") or entry.get("UniqueDeviceID") or "").strip()
+        if not udid:
+            continue
+        conn = str(entry.get("ConnectionType") or "USB").strip()
+        key = (udid, conn)
+        if key in seen:
+            continue
+        seen.add(key)
+        item: dict[str, str] = {
+            "udid": udid,
+            "connection_type": conn,
+        }
+        for src_key, dst_key in (
+            ("DeviceName", "device_name"),
+            ("ProductType", "product_type"),
+            ("ProductVersion", "ios_version"),
+        ):
+            val = entry.get(src_key)
+            if isinstance(val, str) and val.strip():
+                item[dst_key] = val.strip()
+        devices.append(item)
+
+    devices.sort(key=lambda d: (0 if d["connection_type"].upper() == "USB" else 1, d["udid"]))
+    return devices
+
+
+async def _detect_usb_udid_async(preferred_udid: str | None = None) -> str | None:
+    try:
+        from pymobiledevice3.lockdown import create_using_usbmux
+    except ImportError:
+        return preferred_udid
+
+    kwargs: dict[str, Any] = {}
+    if preferred_udid:
+        kwargs["serial"] = preferred_udid
+    try:
+        async with contextlib.AsyncExitStack() as stack:
+            raw_lockdown = await _maybe_await(create_using_usbmux(**kwargs))
+            lockdown = await _open_resource(stack, raw_lockdown)
+            udid = getattr(lockdown, "udid", None)
+            if not udid and hasattr(lockdown, "get_value"):
+                udid = await _maybe_await(lockdown.get_value(key="UniqueDeviceID"))
+            return str(udid).strip() if udid else preferred_udid
+    except Exception:
+        return preferred_udid
+
+
+def detect_usb_udid(preferred_udid: str | None = None) -> str | None:
+    """Detect connected USB device UDID via pymobiledevice3 Python API or usbmux CLI."""
+    udid = asyncio.run(_detect_usb_udid_async(preferred_udid))
+    if udid:
+        return udid
+    for entry in list_usb_devices():
+        if entry.get("udid"):
+            return entry["udid"]
+    return preferred_udid
+
+
+async def _enable_encryption_async(
+    udid: str | None,
+    password: str,
+    backup_directory: Path | str = ".",
+) -> bool:
+    """Enable backup encryption in-process using pymobiledevice3 Python API.
+
+    Returns True if encryption was newly enabled, False if already enabled.
+    """
+    from pymobiledevice3.lockdown import create_using_usbmux
+    from pymobiledevice3.services.mobilebackup2 import Mobilebackup2Service
+
+    kwargs: dict[str, Any] = {}
+    if udid:
+        kwargs["serial"] = udid
+
+    async with contextlib.AsyncExitStack() as stack:
+        raw_lockdown = await _maybe_await(create_using_usbmux(**kwargs))
+        lockdown = await _open_resource(stack, raw_lockdown)
+        mb2 = await _open_resource(stack, Mobilebackup2Service(lockdown))
+
+        will_encrypt = getattr(mb2, "will_encrypt", None)
+        if callable(will_encrypt):
+            will_encrypt = await _maybe_await(will_encrypt())
+        elif inspect.isawaitable(will_encrypt):
+            will_encrypt = await will_encrypt
+
+        if will_encrypt is None and hasattr(lockdown, "get_value"):
+            will_encrypt = await _maybe_await(
+                lockdown.get_value(domain="com.apple.mobile.backup", key="WillEncrypt")
+            )
+
+        if bool(will_encrypt):
+            return False
+
+        await _maybe_await(
+            mb2.change_password(
+                backup_directory=str(backup_directory),
+                old="",
+                new=password,
+            )
+        )
+        return True
+
+
+def enable_device_encryption(
+    udid: str | None,
+    password: str,
+    backup_directory: Path | str = ".",
+) -> bool:
+    """Synchronously run in-process backup encryption setup over USB."""
+    return asyncio.run(
+        _enable_encryption_async(
+            udid=udid,
+            password=password,
+            backup_directory=backup_directory,
+        )
+    )
+
+
+def reload_devices_from_disk(config: WorkerConfig) -> dict[str, DeviceConfig]:
+    """Merge persisted /config/devices.json into config.devices."""
+    if config.devices_json_path.is_file():
+        loaded = load_devices_json(config.devices_json_path)
+        config.devices.update(loaded)
+    return dict(config.devices)
+
+
+def pair_usb_device(
+    config: WorkerConfig,
+    name: str,
+    ip: str | None = None,
+    udid: str | None = None,
+    timeout: int = 120,
+) -> DeviceConfig:
+    """Pair a USB-connected iOS device, enable Wi-Fi sync + RemotePairing, and persist."""
+    safe_name = validate_device_name(name)
+    known = config.devices.get(safe_name)
+    target_udid = (udid or "").strip() or (known.udid if known else None)
+    clean_ip = (ip.strip() if isinstance(ip, str) else None) or (known.ip if known else None)
+
+    udid_args = ["--udid", target_udid] if target_udid else []
+    steps = [
+        ["pymobiledevice3", "lockdown", "pair", *udid_args],
+        ["pymobiledevice3", "lockdown", "wifi-connections", *udid_args, "on"],
+        ["pymobiledevice3", "lockdown", "remotepairing", *udid_args, "--pair"],
+    ]
+
+    for cmd in steps:
+        logger.info("Running onboarding step: %s", " ".join(cmd))
+        try:
+            proc = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                check=False,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise OnboardingError(
+                f"Timed out running {' '.join(cmd)} — unlock the device and tap Trust"
+            ) from exc
+        except OSError as exc:
+            raise OnboardingError(f"Failed executing {cmd[0]}: {exc}") from exc
+
+        if proc.returncode != 0:
+            detail = (proc.stderr or proc.stdout or "").strip()
+            detail = detail[-400:] if len(detail) > 400 else detail
+            hint = f": {detail}" if detail else ""
+            raise OnboardingError(f"Step failed (rc={proc.returncode}): {' '.join(cmd)}{hint}")
+
+    detected_udid = detect_usb_udid(target_udid)
+    if not detected_udid:
+        raise OnboardingError(
+            "Paired successfully, but could not auto-detect UDID. Provide UDID explicitly."
+        )
+
+    devices: dict[str, DeviceConfig] = {}
+    if config.devices_json_path.is_file():
+        devices.update(load_devices_json(config.devices_json_path))
+    devices.update(config.devices)
+    new_device = DeviceConfig(name=safe_name, udid=detected_udid, ip=clean_ip)
+    devices[safe_name] = new_device
+    save_devices_json(config.devices_json_path, devices)
+    config.devices[safe_name] = new_device
+    return new_device
+
+
+def update_device_ip(config: WorkerConfig, name: str, ip: str | None) -> DeviceConfig:
+    """Update a configured device's static LAN IP in /config/devices.json."""
+    safe_name = validate_device_name(name)
+    reload_devices_from_disk(config)
+    existing = config.devices.get(safe_name)
+    if existing is None:
+        raise KeyError(safe_name)
+
+    clean_ip = ip.strip() if isinstance(ip, str) and ip.strip() else None
+    updated = DeviceConfig(name=existing.name, udid=existing.udid, ip=clean_ip)
+
+    devices: dict[str, DeviceConfig] = {}
+    if config.devices_json_path.is_file():
+        devices.update(load_devices_json(config.devices_json_path))
+    devices.update(config.devices)
+    devices[safe_name] = updated
+    save_devices_json(config.devices_json_path, devices)
+    config.devices[safe_name] = updated
+    return updated
+
+
+def delete_device(config: WorkerConfig, name: str) -> bool:
+    """Remove a device from the registry without deleting backup data on disk."""
+    safe_name = validate_device_name(name)
+    reload_devices_from_disk(config)
+    if safe_name not in config.devices:
+        return False
+
+    del config.devices[safe_name]
+    devices: dict[str, DeviceConfig] = {}
+    if config.devices_json_path.is_file():
+        devices.update(load_devices_json(config.devices_json_path))
+    devices.pop(safe_name, None)
+    save_devices_json(config.devices_json_path, devices)
+    return True
+
+
+def save_restic_password(config: WorkerConfig, password: str, overwrite: bool = False) -> None:
+    """Write 0600 /config/secrets/restic.pass with overwrite guard."""
+    if not password or not password.strip():
+        raise ValueError("Restic password cannot be empty")
+    if config.restic_password_file.is_file() and not overwrite:
+        raise ConfigError(
+            "Restic password is already configured. Set overwrite=true to replace it."
+        )
+    write_secret_file(config.restic_password_file, password)
+
+
+def configure_device_encryption(
+    config: WorkerConfig,
+    name: str,
+    password: str | None = None,
+    overwrite: bool = False,
+    udid: str | None = None,
+) -> dict[str, Any]:
+    """Save 0600 per-device backup password and enable encrypted backups over USB."""
+    safe_name = validate_device_name(name)
+    reload_devices_from_disk(config)
+    pass_path = config.device_pass_path(safe_name)
+
+    if password is not None and password != "":
+        if pass_path.is_file() and not overwrite:
+            existing = read_device_passcode(config, safe_name)
+            if existing != password.rstrip("\r\n"):
+                raise ConfigError(
+                    f"Backup password for '{safe_name}' is already saved. "
+                    "Pass overwrite=true to update the saved password file."
+                )
+        write_secret_file(pass_path, password)
+        effective_password = password.rstrip("\r\n")
+    else:
+        effective_password = read_device_passcode(config, safe_name)
+
+    known = config.devices.get(safe_name)
+    target_udid = (udid or "").strip() or (known.udid if known else None)
+    backup_dir = config.device_backup_root(safe_name) / "latest"
+    backup_dir.mkdir(parents=True, exist_ok=True)
+
+    try:
+        newly_enabled = enable_device_encryption(
+            udid=target_udid,
+            password=effective_password,
+            backup_directory=backup_dir,
+        )
+    except Exception as exc:
+        raise OnboardingError(f"Failed enabling encryption on '{safe_name}': {exc}") from exc
+
+    return {
+        "device": safe_name,
+        "status": "enabled" if newly_enabled else "already_enabled",
+        "newly_enabled": newly_enabled,
+    }
+
+
+def describe_devices(config: WorkerConfig) -> dict[str, Any]:
+    """Return non-secret readiness and disk-usage info for all configured devices."""
+    reload_devices_from_disk(config)
+    restic_configured = config.restic_password_file.is_file() and bool(
+        config.restic_password_file.read_text(encoding="utf-8").strip()
+    )
+
+    items: list[dict[str, Any]] = []
+    for name in sorted(config.devices):
+        dev = config.devices[name]
+        pass_path = config.device_pass_path(name)
+        has_pass = pass_path.is_file() and bool(pass_path.read_text(encoding="utf-8").strip())
+        dev_root = config.device_backup_root(name)
+        latest_dir = dev_root / "latest"
+        archive_dir = dev_root / "imessage-archive"
+        restic_dir = dev_root / "restic-repo"
+
+        items.append(
+            {
+                "name": dev.name,
+                "udid": dev.udid,
+                "ip": dev.ip,
+                "has_backup_password": has_pass,
+                "has_latest_backup": has_existing_backup(latest_dir, dev.udid),
+                "has_imessage_archive": (archive_dir / "index.html").is_file()
+                or (archive_dir.is_dir() and any(archive_dir.iterdir())),
+                "has_restic_repo": (restic_dir / "config").is_file(),
+                "latest_bytes": compute_dir_size(latest_dir) if latest_dir.is_dir() else 0,
+            }
+        )
+
+    return {
+        "restic_password_configured": restic_configured,
+        "devices": items,
+    }

@@ -13,7 +13,7 @@
     Automated encrypted iPhone/iPad backup, browsable iMessage HTML archive (imessage-exporter), and deduplicated restic snapshot worker for Unraid. Runs job-scoped Wi-Fi RemotePairing backups via pymobiledevice3 and coordinates sleep inhibition with unraid-sleep-wake-manager.
   </Overview>
   <Category>Backup: Tools:</Category>
-  <WebUI>http://[IP]:9872/health</WebUI>
+  <WebUI>http://[IP]:9872/</WebUI>
   <ExtraParams></ExtraParams>
 
   <Config Name="Worker API Port" Target="WORKER_PORT" Default="9872" Mode="" Description="HTTP API listening port (host network mode). Must match WORKER_URL on the HA coordinator." Type="Variable" Display="always" Required="true" Mask="false">9872</Config>
@@ -26,7 +26,7 @@
 
   <Config Name="Worker Auth Token" Target="WORKER_AUTH_TOKEN" Default="" Mode="" Description="Bearer token required by /status, /backup, and /cancel. Must match WORKER_AUTH_TOKEN in the coordinator secret env." Type="Variable" Display="always" Required="true" Mask="true"></Config>
 
-  <Config Name="Configured Devices" Target="DEVICES" Default="willy-iphone=UDID@192.168.1.50" Mode="" Description="Comma-separated list of devices in name=UDID@IP format (or manage via /config/devices.json)." Type="Variable" Display="always" Required="true" Mask="false">willy-iphone=UDID@192.168.1.50</Config>
+  <Config Name="Configured Devices (Optional Override)" Target="DEVICES" Default="" Mode="" Description="Leave blank when pairing devices via the Web UI or 'iphone-backup pair' (/config/devices.json). Optional comma-separated name=UDID@IP override." Type="Variable" Display="always" Required="false" Mask="false"></Config>
 
   <Config Name="PUID" Target="PUID" Default="99" Mode="" Description="Container User ID applied to backup outputs and SMB archives (99 is Unraid 'nobody')." Type="Variable" Display="advanced" Required="true" Mask="false">99</Config>
 
