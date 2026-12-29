@@ -34,17 +34,22 @@ _T = TypeVar("_T")
 logger = logging.getLogger(__name__)
 
 _MAX_BODY_BYTES = 65536
+_TAILSCALE_CGNAT = ipaddress.ip_network("100.64.0.0/10")
 
 
 def _is_private_or_loopback(ip_str: str) -> bool:
-    """Return True if ip_str is a private LAN or loopback address."""
+    """Return True if ip_str is a private LAN, loopback, or Tailscale CGNAT address."""
     try:
         addr = ipaddress.ip_address(ip_str)
     except ValueError:
         return False
     if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
         addr = addr.ipv4_mapped
-    return bool(addr.is_private or addr.is_loopback)
+    return bool(
+        addr.is_private
+        or addr.is_loopback
+        or (isinstance(addr, ipaddress.IPv4Address) and addr in _TAILSCALE_CGNAT)
+    )
 
 
 class InvalidRequestError(ValueError):
