@@ -1,0 +1,425 @@
+"""HTTP API server and single-flight job manager for iphone-backup-worker."""
+
+from __future__ import annotations
+
+import hmac
+import json
+import logging
+import os
+import signal
+import threading
+from dataclasses import replace
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any
+
+from iphone_backup_worker.config import (
+    DeviceConfig,
+    JobFileLock,
+    WorkerConfig,
+    clamp_passcode_wait_timeout,
+    validate_device_name,
+)
+from iphone_backup_worker.inhibit import SleepInhibitManager
+from iphone_backup_worker.runner import BackupRunner, JobResult, make_job_id, utc_now_iso
+
+logger = logging.getLogger(__name__)
+
+_MAX_BODY_BYTES = 65536
+
+
+class InvalidRequestError(ValueError):
+    """Raised on malformed POST /backup payloads."""
+
+
+class UnknownDeviceError(KeyError):
+    """Raised when POST /backup targets an unconfigured device."""
+
+
+class JobConflictError(RuntimeError):
+    """Raised when a backup or CLI job is already running."""
+
+    def __init__(self, current_device: str | None, job_id: str | None) -> None:
+        super().__init__("Job already running")
+        self.current_device = current_device
+        self.job_id = job_id
+
+
+class JobManager:
+    """Thread-safe, single-flight job coordinator backed by cross-process flock."""
+
+    def __init__(
+        self,
+        config: WorkerConfig,
+        runner: BackupRunner | None = None,
+        inhibit_manager: SleepInhibitManager | None = None,
+    ) -> None:
+        self.config = config
+        self.runner = runner or BackupRunner(config)
+        self.inhibit_manager = inhibit_manager or SleepInhibitManager(
+            inhibit_path=config.inhibit_file,
+            tag="iphone-backup",
+            ttl_seconds=config.inhibit_ttl_seconds,
+            refresh_seconds=config.inhibit_refresh_seconds,
+        )
+
+        self._lock = threading.Lock()
+        self._current_job: JobResult | None = None
+        self._last_job: JobResult | None = None
+        self._cancel_event: threading.Event | None = None
+        self._worker_thread: threading.Thread | None = None
+        self._active_file_lock: JobFileLock | None = None
+
+    def get_status(self) -> dict[str, Any]:
+        with self._lock:
+            current = self._current_job.to_dict() if self._current_job is not None else None
+            last = self._last_job.to_dict() if self._last_job is not None else None
+            busy = self._current_job is not None
+        return {
+            "state": "running" if busy else "idle",
+            "busy": busy,
+            "current_job": current,
+            "last_job": last,
+            "configured_devices": self.config.configured_device_names(),
+            "inhibit_active": self.inhibit_manager.is_active,
+        }
+
+    def start_backup(
+        self,
+        device_name: str,
+        ip_hint: str | None = None,
+        passcode_wait_timeout: int | None = None,
+    ) -> dict[str, str]:
+        try:
+            safe_name = validate_device_name(device_name)
+        except ValueError as exc:
+            raise InvalidRequestError(str(exc)) from exc
+
+        if passcode_wait_timeout is not None:
+            try:
+                wait_timeout = clamp_passcode_wait_timeout(passcode_wait_timeout)
+            except ValueError as exc:
+                raise InvalidRequestError(str(exc)) from exc
+        else:
+            wait_timeout = self.config.passcode_wait_timeout
+
+        device = self.config.devices.get(safe_name)
+        if device is None:
+            raise UnknownDeviceError(safe_name)
+
+        if ip_hint is not None:
+            stripped_ip = ip_hint.strip()
+            device = DeviceConfig(
+                name=device.name,
+                udid=device.udid,
+                ip=stripped_ip if stripped_ip else device.ip,
+            )
+
+        with self._lock:
+            if self._current_job is not None:
+                raise JobConflictError(self._current_job.device, self._current_job.job_id)
+
+            file_lock = JobFileLock(self.config.job_lock_path)
+            if not file_lock.acquire():
+                holder = file_lock.read_metadata()
+                raise JobConflictError(holder.get("device"), holder.get("job_id"))
+
+            job_id = make_job_id(device.name)
+            file_lock.write_metadata(
+                {
+                    "holder": "server",
+                    "device": device.name,
+                    "job_id": job_id,
+                    "pid": str(os.getpid()),
+                }
+            )
+
+            cancel_event = threading.Event()
+            self._cancel_event = cancel_event
+            self._active_file_lock = file_lock
+            self._current_job = JobResult(
+                job_id=job_id,
+                device=device.name,
+                status="running",
+                error_code=None,
+                error_message=None,
+                started_at=utc_now_iso(),
+                finished_at=None,
+                duration_seconds=0,
+                stage="tunnel",
+                backup_bytes=None,
+                export_messages_count=None,
+            )
+
+            thread = threading.Thread(
+                target=self._run_job_thread,
+                args=(device, job_id, cancel_event, wait_timeout, file_lock),
+                name=f"backup-job-{job_id}",
+                daemon=True,
+            )
+            self._worker_thread = thread
+            thread.start()
+
+        return {
+            "status": "accepted",
+            "job_id": job_id,
+            "device": device.name,
+        }
+
+    def _update_stage(self, job_id: str, stage: str) -> None:
+        with self._lock:
+            if self._current_job is not None and self._current_job.job_id == job_id:
+                self._current_job = replace(self._current_job, stage=stage)
+
+    def _run_job_thread(
+        self,
+        device: DeviceConfig,
+        job_id: str,
+        cancel_event: threading.Event,
+        wait_timeout: int,
+        file_lock: JobFileLock,
+    ) -> None:
+        result: JobResult | None = None
+        try:
+            self.inhibit_manager.acquire()
+            result = self.runner.run_backup_job(
+                device=device,
+                job_id=job_id,
+                cancel_event=cancel_event,
+                passcode_wait_timeout=wait_timeout,
+                usb_mode=False,
+                stage_callback=lambda stage: self._update_stage(job_id, stage),
+            )
+        except Exception as exc:
+            logger.exception("Unhandled error in backup thread for %s", job_id)
+            with self._lock:
+                started_at = self._current_job.started_at if self._current_job else utc_now_iso()
+            result = JobResult(
+                job_id=job_id,
+                device=device.name,
+                status="failed",
+                error_code="backup_failed",
+                error_message=str(exc),
+                started_at=started_at,
+                finished_at=utc_now_iso(),
+                duration_seconds=0,
+                stage="cleanup",
+                backup_bytes=None,
+                export_messages_count=None,
+            )
+        finally:
+            try:
+                self.inhibit_manager.release()
+            finally:
+                try:
+                    file_lock.release()
+                finally:
+                    with self._lock:
+                        if result is not None:
+                            self._last_job = result
+                        self._current_job = None
+                        self._cancel_event = None
+                        self._active_file_lock = None
+                        self._worker_thread = None
+
+    def cancel_active_job(self) -> tuple[int, dict[str, Any]]:
+        with self._lock:
+            if self._current_job is None or self._cancel_event is None:
+                return HTTPStatus.OK, {"status": "idle", "message": "no active job"}
+            self._cancel_event.set()
+            job_id = self._current_job.job_id
+        return HTTPStatus.ACCEPTED, {"status": "cancelling", "job_id": job_id}
+
+    def shutdown(self, wait_timeout: float = 10.0) -> None:
+        thread: threading.Thread | None
+        with self._lock:
+            if self._cancel_event is not None:
+                self._cancel_event.set()
+            thread = self._worker_thread
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=wait_timeout)
+        self.inhibit_manager.release()
+
+
+class WorkerHTTPServer(ThreadingHTTPServer):
+    """ThreadingHTTPServer holding WorkerConfig and JobManager."""
+
+    allow_reuse_address = True
+    daemon_threads = True
+
+    def __init__(
+        self,
+        server_address: tuple[str, int],
+        config: WorkerConfig,
+        manager: JobManager,
+    ) -> None:
+        self.config = config
+        self.manager = manager
+        super().__init__(server_address, WorkerRequestHandler)
+
+
+class WorkerRequestHandler(BaseHTTPRequestHandler):
+    """HTTP/1.1 handler for /health, /status, /backup, and /cancel."""
+
+    server: WorkerHTTPServer
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, format: str, *args: object) -> None:
+        logger.info("%s - %s", self.address_string(), format % args)
+
+    def _send_json(self, status: int, payload: dict[str, Any]) -> None:
+        body = json.dumps(payload).encode("utf-8")
+        try:
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(body)
+        except BrokenPipeError:
+            pass
+
+    def _require_bearer_auth(self) -> bool:
+        expected = self.server.config.worker_auth_token
+        if not expected:
+            self._send_json(HTTPStatus.UNAUTHORIZED, {"error": "unauthorized"})
+            return False
+
+        header = self.headers.get("Authorization", "")
+        prefix = "Bearer "
+        if not header.startswith(prefix):
+            self._send_json(HTTPStatus.UNAUTHORIZED, {"error": "unauthorized"})
+            return False
+
+        provided = header[len(prefix) :]
+        if not hmac.compare_digest(provided, expected):
+            self._send_json(HTTPStatus.UNAUTHORIZED, {"error": "unauthorized"})
+            return False
+        return True
+
+    def _read_json_body(self) -> dict[str, Any]:
+        raw_len = self.headers.get("Content-Length")
+        if raw_len is None:
+            raise InvalidRequestError("Missing Content-Length header")
+        try:
+            length = int(raw_len)
+        except ValueError as exc:
+            raise InvalidRequestError("Invalid Content-Length header") from exc
+        if length <= 0 or length > _MAX_BODY_BYTES:
+            raise InvalidRequestError("Request body length out of bounds")
+
+        raw = self.rfile.read(length)
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise InvalidRequestError(f"Malformed JSON: {exc}") from exc
+        if not isinstance(data, dict):
+            raise InvalidRequestError("JSON body must be an object")
+        return data
+
+    def do_GET(self) -> None:
+        path = self.path.split("?", 1)[0]
+        if path == "/health":
+            self._send_json(HTTPStatus.OK, {"status": "ok"})
+            return
+
+        if path == "/status":
+            if not self._require_bearer_auth():
+                return
+            self._send_json(HTTPStatus.OK, self.server.manager.get_status())
+            return
+
+        self._send_json(HTTPStatus.NOT_FOUND, {"error": "not_found"})
+
+    def do_POST(self) -> None:
+        path = self.path.split("?", 1)[0]
+        if path not in ("/backup", "/cancel"):
+            self._send_json(HTTPStatus.NOT_FOUND, {"error": "not_found"})
+            return
+
+        if not self._require_bearer_auth():
+            return
+
+        if path == "/cancel":
+            status, payload = self.server.manager.cancel_active_job()
+            self._send_json(status, payload)
+            return
+
+        try:
+            body = self._read_json_body()
+            device = body.get("device")
+            if not isinstance(device, str):
+                raise InvalidRequestError("Missing or non-string 'device' field")
+
+            ip_hint = body.get("ip")
+            if ip_hint is not None and not isinstance(ip_hint, str):
+                raise InvalidRequestError("'ip' field must be a string")
+
+            timeout = body.get("passcode_wait_timeout")
+            payload = self.server.manager.start_backup(
+                device_name=device,
+                ip_hint=ip_hint,
+                passcode_wait_timeout=timeout,
+            )
+            self._send_json(HTTPStatus.ACCEPTED, payload)
+        except InvalidRequestError as exc:
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"error": "invalid_request", "message": str(exc)},
+            )
+        except UnknownDeviceError as exc:
+            self._send_json(
+                HTTPStatus.NOT_FOUND,
+                {"error": "unknown_device", "device": exc.args[0]},
+            )
+        except JobConflictError as exc:
+            self._send_json(
+                HTTPStatus.CONFLICT,
+                {
+                    "error": "job_already_running",
+                    "current_device": exc.current_device,
+                    "job_id": exc.job_id,
+                },
+            )
+
+
+def create_server(
+    config: WorkerConfig,
+    host: str | None = None,
+    port: int | None = None,
+    manager: JobManager | None = None,
+) -> WorkerHTTPServer:
+    """Create configured WorkerHTTPServer without starting its loop."""
+    if not config.worker_auth_token:
+        logger.warning(
+            "WORKER_AUTH_TOKEN is empty/unset; all authenticated API routes will fail closed (401)."
+        )
+    bind_host = host if host is not None else config.worker_host
+    bind_port = port if port is not None else config.worker_port
+    job_manager = manager or JobManager(config)
+    return WorkerHTTPServer((bind_host, bind_port), config, job_manager)
+
+
+def run_server(
+    config: WorkerConfig,
+    host: str | None = None,
+    port: int | None = None,
+) -> None:
+    """Run WorkerHTTPServer with clean SIGINT/SIGTERM shutdown."""
+    server = create_server(config=config, host=host, port=port)
+
+    def _handle_signal(signum: int, _frame: object) -> None:
+        logger.info("Received signal %s; shutting down worker server", signum)
+        threading.Thread(target=server.shutdown, daemon=True).start()
+
+    prev_sigint = signal.signal(signal.SIGINT, _handle_signal)
+    prev_sigterm = signal.signal(signal.SIGTERM, _handle_signal)
+
+    logger.info("Listening on %s:%s", server.server_address[0], server.server_address[1])
+    try:
+        server.serve_forever()
+    finally:
+        server.manager.shutdown()
+        server.server_close()
+        signal.signal(signal.SIGINT, prev_sigint)
+        signal.signal(signal.SIGTERM, prev_sigterm)

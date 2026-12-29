@@ -1,0 +1,38 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "iphone-backup-worker"
+version = "0.1.0"
+description = "Automated encrypted iPhone/iPad backup, iMessage HTML export, and restic archival worker for Unraid"
+readme = "README.md"
+authors = [{ name = "willyzha" }]
+license = { text = "MIT" }
+requires-python = ">=3.12"
+dependencies = [
+    "pymobiledevice3>=4.20.0,<12.0.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+    "ruff>=0.3.0",
+]
+
+[project.scripts]
+iphone-backup = "iphone_backup_worker.cli:main"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.hatch.build.targets.wheel]
+packages = ["iphone_backup_worker"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I"]

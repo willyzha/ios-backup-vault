@@ -1,0 +1,1017 @@
+"""Comprehensive unit tests for iphone-backup-worker."""
+
+from __future__ import annotations
+
+import http.client
+import io
+import json
+import stat
+import subprocess
+import sys
+import threading
+import types
+from pathlib import Path
+from unittest import mock
+
+import pytest
+
+from iphone_backup_worker import cli, config, inhibit, runner, server
+
+
+def _make_config(tmp_path: Path, **overrides: object) -> config.WorkerConfig:
+    cfg_dir = tmp_path / "config"
+    backup_root = tmp_path / "backups"
+    inhibit_file = tmp_path / "run" / "inhibit"
+    restic_pass = cfg_dir / "secrets" / "restic.pass"
+    devices = {
+        "willy-iphone": config.DeviceConfig(
+            name="willy-iphone",
+            udid="00008130-0011223344556677",
+            ip="192.168.1.50",
+        )
+    }
+    defaults: dict[str, object] = {
+        "config_dir": cfg_dir,
+        "backup_root": backup_root,
+        "inhibit_file": inhibit_file,
+        "restic_password_file": restic_pass,
+        "worker_host": "127.0.0.1",
+        "worker_port": 0,
+        "worker_auth_token": "test-bearer-token",
+        "devices": devices,
+        "puid": 99,
+        "pgid": 100,
+        "passcode_wait_timeout": 300,
+        "job_hard_timeout": 5400,
+        "inhibit_ttl_seconds": 1800,
+        "inhibit_refresh_seconds": 60,
+    }
+    defaults.update(overrides)
+    return config.WorkerConfig(**defaults)  # type: ignore[arg-type]
+
+
+def _seed_secrets(cfg: config.WorkerConfig, device: str = "willy-iphone") -> None:
+    config.write_secret_file(cfg.device_pass_path(device), "ios-backup-secret")
+    config.write_secret_file(cfg.restic_password_file, "restic-repo-secret")
+
+
+class _FakeStdout:
+    def __init__(self, chunks: list[bytes]) -> None:
+        self._chunks = list(chunks)
+        self.closed = False
+
+    def fileno(self) -> int:
+        return 99
+
+    def read(self, _n: int = -1) -> bytes:
+        if not self._chunks:
+            return b""
+        if _n == -1:
+            rem = b"".join(self._chunks)
+            self._chunks.clear()
+            return rem
+        return self._chunks.pop(0)
+
+    def close(self) -> None:
+        self.closed = True
+
+
+class _FakeSelector:
+    def __init__(self) -> None:
+        self.keys: list[types.SimpleNamespace] = []
+
+    def register(self, fileobj: object, _events: int) -> None:
+        fd = fileobj if isinstance(fileobj, int) else getattr(fileobj, "fileno", lambda: 0)()
+        self.keys.append(types.SimpleNamespace(fileobj=fileobj, fd=fd))
+
+    def select(self, timeout: float = 0.0) -> list[tuple[types.SimpleNamespace, int]]:
+        _ = timeout
+        return [(k, 1) for k in self.keys]
+
+    def close(self) -> None:
+        pass
+
+
+class _FakePopen:
+    def __init__(
+        self,
+        chunks: list[bytes] | None = None,
+        returncode: int | None = 0,
+        polls_before_exit: int = 1,
+    ) -> None:
+        self.pid = 424242
+        self.stdout = _FakeStdout(chunks or [])
+        self._returncode = returncode
+        self._polls_before_exit = polls_before_exit
+        self._poll_calls = 0
+
+    def poll(self) -> int | None:
+        self._poll_calls += 1
+        if self._returncode is None:
+            return None
+        if self._poll_calls >= self._polls_before_exit:
+            return self._returncode
+        return None
+
+    def terminate(self) -> None:
+        if self._returncode is None:
+            self._returncode = -15
+
+    def kill(self) -> None:
+        if self._returncode is None:
+            self._returncode = -9
+
+    def wait(self, timeout: float | None = None) -> int:
+        _ = timeout
+        return self._returncode if self._returncode is not None else 0
+
+
+# ---------------------------------------------------------------------------
+# 1. config.py tests
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("name", "valid"),
+    [
+        ("willy-iphone", True),
+        ("ipad_pro.1", True),
+        ("A" * 64, True),
+        ("..", False),
+        (".", False),
+        ("/", False),
+        ("foo/bar", False),
+        ("foo..bar", False),
+        ("", False),
+        ("A" * 65, False),
+        (".hidden", False),
+        ("-leading-dash", False),
+        ("bad name", False),
+    ],
+)
+def test_validate_device_name(name: str, valid: bool) -> None:
+    if valid:
+        assert config.validate_device_name(name) == name
+    else:
+        with pytest.raises(ValueError):
+            config.validate_device_name(name)
+
+
+def test_devices_env_and_json_roundtrip(tmp_path: Path) -> None:
+    parsed = config.parse_devices_env("willy-iphone=UDID1@192.168.1.50, ipad=UDID2")
+    assert parsed["willy-iphone"].udid == "UDID1"
+    assert parsed["willy-iphone"].ip == "192.168.1.50"
+    assert parsed["ipad"].udid == "UDID2"
+    assert parsed["ipad"].ip is None
+
+    with pytest.raises(config.ConfigError):
+        config.parse_devices_env("missing-equals")
+
+    json_path = tmp_path / "config" / "devices.json"
+    config.save_devices_json(json_path, parsed)
+    loaded = config.load_devices_json(json_path)
+    assert loaded == parsed
+
+    cfg = config.WorkerConfig.from_env(
+        {
+            "CONFIG_DIR": str(tmp_path / "config"),
+            "BACKUP_ROOT": str(tmp_path / "backups"),
+            "DEVICES": "willy-iphone=UDID1",
+        }
+    )
+    # Preserves IP from devices.json when UDID matches and env omits @ip
+    assert cfg.devices["willy-iphone"].ip == "192.168.1.50"
+
+
+def test_secret_files_and_permissions(tmp_path: Path) -> None:
+    cfg = _make_config(tmp_path)
+    with pytest.raises(config.ConfigError):
+        config.read_device_passcode(cfg, "willy-iphone")
+    with pytest.raises(config.ConfigError):
+        config.read_restic_password_file(cfg)
+
+    pass_path = cfg.device_pass_path("willy-iphone")
+    config.write_secret_file(pass_path, "my-secret-pw\n")
+    config.write_secret_file(cfg.restic_password_file, "restic-secret")
+
+    assert stat.S_IMODE(pass_path.stat().st_mode) == 0o600
+    assert stat.S_IMODE(pass_path.parent.stat().st_mode) == 0o700
+    assert config.read_device_passcode(cfg, "willy-iphone") == "my-secret-pw"
+    assert config.read_restic_password_file(cfg) == cfg.restic_password_file
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (5, 30),
+        (30, 30),
+        (450, 450),
+        (1800, 1800),
+        (9999, 1800),
+    ],
+)
+def test_clamp_passcode_wait_timeout_bounds(value: int, expected: int) -> None:
+    assert config.clamp_passcode_wait_timeout(value) == expected
+
+
+def test_clamp_passcode_wait_timeout_rejects_non_int() -> None:
+    with pytest.raises(ValueError):
+        config.clamp_passcode_wait_timeout(True)  # type: ignore[arg-type]
+
+
+def test_job_file_lock_contention(tmp_path: Path) -> None:
+    lock_path = tmp_path / "config" / ".job.lock"
+    with config.acquire_job_lock(lock_path, metadata={"holder": "cli", "device": "willy-iphone"}):
+        with pytest.raises(config.JobLockError, match="already running"):
+            with config.acquire_job_lock(lock_path):
+                pass
+    # Released after exiting context
+    with config.acquire_job_lock(lock_path):
+        assert lock_path.exists()
+
+
+# ---------------------------------------------------------------------------
+# 2. inhibit.py tests
+# ---------------------------------------------------------------------------
+
+
+def test_inhibit_acquire_refresh_and_release(tmp_path: Path) -> None:
+    now = {"t": 1_700_000_000.0}
+    inh_path = tmp_path / "run" / "inhibit"
+    mgr = inhibit.SleepInhibitManager(
+        inhibit_path=inh_path,
+        tag="iphone-backup",
+        ttl_seconds=1800,
+        refresh_seconds=60,
+        time_fn=lambda: now["t"],
+    )
+    with mgr:
+        assert mgr.is_active is True
+        assert inh_path.read_text(encoding="utf-8").strip() == "1700001800 iphone-backup"
+        now["t"] += 120
+        mgr.refresh_once()
+        assert inh_path.read_text(encoding="utf-8").strip() == "1700001920 iphone-backup"
+
+    assert mgr.is_active is False
+    assert not inh_path.exists()
+
+
+def test_inhibit_preserves_foreign_indefinite_and_longer(tmp_path: Path) -> None:
+    now = 1_700_000_000.0
+    inh_path = tmp_path / "run" / "inhibit"
+    inh_path.parent.mkdir(parents=True, exist_ok=True)
+
+    # Indefinite 0 hold
+    inh_path.write_text("0 mover\n", encoding="utf-8")
+    mgr = inhibit.SleepInhibitManager(inh_path, ttl_seconds=1800, time_fn=lambda: now)
+    mgr.acquire()
+    assert inh_path.read_text(encoding="utf-8").strip() == "0 mover"
+    mgr.release()
+    assert inh_path.read_text(encoding="utf-8").strip() == "0 mover"
+
+    # Longer foreign TTL
+    inh_path.write_text("1700005000 parity-check\n", encoding="utf-8")
+    mgr.acquire()
+    assert inh_path.read_text(encoding="utf-8").strip() == "1700005000 parity-check"
+    mgr.release()
+    assert inh_path.read_text(encoding="utf-8").strip() == "1700005000 parity-check"
+
+
+def test_inhibit_saves_and_restores_shorter_foreign_and_respects_takeover(tmp_path: Path) -> None:
+    now = {"t": 1_700_000_000.0}
+    inh_path = tmp_path / "run" / "inhibit"
+    inh_path.parent.mkdir(parents=True, exist_ok=True)
+    inh_path.write_text("1700000600 plex-stream\n", encoding="utf-8")
+
+    mgr = inhibit.SleepInhibitManager(inh_path, ttl_seconds=1800, time_fn=lambda: now["t"])
+    mgr.acquire()
+    assert inh_path.read_text(encoding="utf-8").strip() == "1700001800 iphone-backup"
+    assert mgr.saved_foreign is not None
+    assert mgr.saved_foreign.source == "plex-stream"
+
+    # Released while saved foreign is still unexpired -> restored
+    now["t"] = 1_700_000_300.0
+    mgr.release()
+    assert inh_path.read_text(encoding="utf-8").strip() == "1700000600 plex-stream"
+
+    # If a foreign tag overwrites the file mid-job, release() never deletes it
+    mgr.acquire()
+    inh_path.write_text("1700001000 manual\n", encoding="utf-8")
+    mgr.release()
+    assert inh_path.read_text(encoding="utf-8").strip() == "1700001000 manual"
+
+
+# ---------------------------------------------------------------------------
+# 3. runner.py tests
+# ---------------------------------------------------------------------------
+
+
+def test_runner_full_vs_incremental_and_usb_vs_remotepairing(tmp_path: Path) -> None:
+    cfg = _make_config(tmp_path)
+    _seed_secrets(cfg)
+    device = cfg.devices["willy-iphone"]
+    r = runner.BackupRunner(cfg)
+
+    latest_dir = cfg.device_backup_root(device.name) / "latest"
+    latest_dir.mkdir(parents=True, exist_ok=True)
+
+    captured_cmds: list[list[str]] = []
+
+    def fake_popen(cmd: list[str], **_kwargs: object) -> _FakePopen:
+        captured_cmds.append(cmd)
+        return _FakePopen(chunks=[b"Downloading backup files 50%\n"], returncode=0)
+
+    with (
+        mock.patch.object(runner.subprocess, "Popen", side_effect=fake_popen),
+        mock.patch.object(runner.selectors, "DefaultSelector", _FakeSelector),
+        mock.patch.object(runner.os, "set_blocking"),
+        mock.patch.object(runner, "_terminate_process_group"),
+    ):
+        # No Manifest.db -> --full + --remotepairing
+        r._run_backup_stage(
+            device=device,
+            latest_dir=latest_dir,
+            usb_mode=False,
+            passcode_wait_timeout=300,
+            hard_deadline=1e12,
+            cancel_event=threading.Event(),
+            on_transfer_start=lambda: None,
+        )
+        assert "--full" in captured_cmds[0]
+        assert "--remotepairing" in captured_cmds[0]
+
+        # Manifest.db present + usb_mode=True -> no --full, no --remotepairing
+        udid_dir = latest_dir / device.udid
+        udid_dir.mkdir(parents=True, exist_ok=True)
+        (udid_dir / "Manifest.db").write_bytes(b"sqlite")
+
+        r._run_backup_stage(
+            device=device,
+            latest_dir=latest_dir,
+            usb_mode=True,
+            passcode_wait_timeout=300,
+            hard_deadline=1e12,
+            cancel_event=threading.Event(),
+            on_transfer_start=lambda: None,
+        )
+        assert "--full" not in captured_cmds[1]
+        assert "--remotepairing" not in captured_cmds[1]
+
+
+@pytest.mark.parametrize(
+    ("stderr_line", "expected_code"),
+    [
+        (b"pymobiledevice3.exceptions.InvalidHostIDError: bad host\n", "pairing_expired"),
+        (b"PairingError: untrusted device\n", "pairing_expired"),
+        (b"PasswordRequiredError: locked\n", "pairing_expired"),
+        (b"DeviceNotFoundError: could not connect\n", "device_unreachable"),
+        (b"Unexpected IO failure\n", "backup_failed"),
+    ],
+)
+def test_runner_error_classifications(
+    tmp_path: Path, stderr_line: bytes, expected_code: str
+) -> None:
+    cfg = _make_config(tmp_path)
+    _seed_secrets(cfg)
+    device = cfg.devices["willy-iphone"]
+    r = runner.BackupRunner(cfg)
+    latest_dir = cfg.device_backup_root(device.name) / "latest"
+    latest_dir.mkdir(parents=True, exist_ok=True)
+
+    with (
+        mock.patch.object(
+            runner.subprocess,
+            "Popen",
+            return_value=_FakePopen(chunks=[stderr_line], returncode=1),
+        ),
+        mock.patch.object(runner.selectors, "DefaultSelector", _FakeSelector),
+        mock.patch.object(runner.os, "set_blocking"),
+        mock.patch.object(runner, "_terminate_process_group"),
+    ):
+        with pytest.raises(runner.BackupJobError) as exc_info:
+            r._run_backup_stage(
+                device=device,
+                latest_dir=latest_dir,
+                usb_mode=False,
+                passcode_wait_timeout=300,
+                hard_deadline=1e12,
+                cancel_event=threading.Event(),
+                on_transfer_start=lambda: None,
+            )
+    assert exc_info.value.error_code == expected_code
+
+
+@pytest.mark.parametrize(
+    ("output", "expected_code"),
+    [
+        ("RemotePairing connection timed out", "device_unreachable"),
+        ("RemotePairing: could not connect to device", "device_unreachable"),
+        ("RemotePairing bonjour discovery unreachable", "device_unreachable"),
+        ("No remote pairing record found for device", "pairing_expired"),
+    ],
+)
+def test_classify_remotepairing_network_errors_as_device_unreachable(
+    output: str, expected_code: str
+) -> None:
+    code, _ = runner.classify_backup_failure(output, 1)
+    assert code == expected_code
+
+
+def test_runner_passcode_timeout_hard_timeout_and_cancelled(tmp_path: Path) -> None:
+    cfg = _make_config(tmp_path, job_hard_timeout=500)
+    _seed_secrets(cfg)
+    device = cfg.devices["willy-iphone"]
+    latest_dir = cfg.device_backup_root(device.name) / "latest"
+    latest_dir.mkdir(parents=True, exist_ok=True)
+
+    # 1. passcode_timeout when stalled before transfer
+    clock = {"t": 100.0}
+
+    def fake_time() -> float:
+        val = clock["t"]
+        clock["t"] += 20.0
+        return val
+
+    r = runner.BackupRunner(cfg, time_fn=fake_time)
+    with (
+        mock.patch.object(
+            runner.subprocess,
+            "Popen",
+            return_value=_FakePopen(chunks=[b"Waiting for unlock...\n"], returncode=None),
+        ),
+        mock.patch.object(runner.selectors, "DefaultSelector", _FakeSelector),
+        mock.patch.object(runner.os, "set_blocking"),
+        mock.patch.object(runner, "_terminate_process_group"),
+    ):
+        with pytest.raises(runner.BackupJobError) as exc_info:
+            r._run_backup_stage(
+                device=device,
+                latest_dir=latest_dir,
+                usb_mode=False,
+                passcode_wait_timeout=30,
+                hard_deadline=10_000.0,
+                cancel_event=threading.Event(),
+                on_transfer_start=lambda: None,
+            )
+    assert exc_info.value.error_code == "passcode_timeout"
+
+    # 2. hard_timeout
+    r_hard = runner.BackupRunner(cfg, time_fn=lambda: 9999.0)
+    with (
+        mock.patch.object(
+            runner.subprocess,
+            "Popen",
+            return_value=_FakePopen(chunks=[], returncode=None),
+        ),
+        mock.patch.object(runner.selectors, "DefaultSelector", _FakeSelector),
+        mock.patch.object(runner.os, "set_blocking"),
+        mock.patch.object(runner, "_terminate_process_group"),
+    ):
+        with pytest.raises(runner.BackupJobError) as exc_info:
+            r_hard._run_backup_stage(
+                device=device,
+                latest_dir=latest_dir,
+                usb_mode=False,
+                passcode_wait_timeout=300,
+                hard_deadline=5000.0,
+                cancel_event=threading.Event(),
+                on_transfer_start=lambda: None,
+            )
+    assert exc_info.value.error_code == "hard_timeout"
+
+    # 3. cancelled
+    cancel_ev = threading.Event()
+    cancel_ev.set()
+    with (
+        mock.patch.object(
+            runner.subprocess,
+            "Popen",
+            return_value=_FakePopen(chunks=[], returncode=None),
+        ),
+        mock.patch.object(runner.selectors, "DefaultSelector", _FakeSelector),
+        mock.patch.object(runner.os, "set_blocking"),
+        mock.patch.object(runner, "_terminate_process_group"),
+    ):
+        res = r.run_backup_job(device=device, job_id="job-cancel", cancel_event=cancel_ev)
+    assert res.status == "cancelled"
+    assert res.error_code == "cancelled"
+
+
+def test_runner_imessage_exporter_pty_and_atomic_swap(tmp_path: Path) -> None:
+    cfg = _make_config(tmp_path)
+    _seed_secrets(cfg)
+    device = cfg.devices["willy-iphone"]
+    r = runner.BackupRunner(cfg)
+
+    device_root = cfg.device_backup_root(device.name)
+    backup_udid_dir = device_root / "latest" / device.udid
+    backup_udid_dir.mkdir(parents=True, exist_ok=True)
+    (backup_udid_dir / "Manifest.db").write_bytes(b"db")
+
+    # Pre-existing archive that must survive if staging fails
+    archive_dir = device_root / "imessage-archive"
+    archive_dir.mkdir(parents=True, exist_ok=True)
+    (archive_dir / "index.html").write_text("old-archive", encoding="utf-8")
+
+    pty_calls: list[dict[str, object]] = []
+    written_to_pty: list[bytes] = []
+
+    class _FakePtyProc:
+        def __init__(self, cmd: list[str], create_html: bool, rc: int) -> None:
+            self.pid = 5151
+            self.cmd = cmd
+            self._create_html = create_html
+            self._rc = rc
+            self._polled = 0
+
+        def poll(self) -> int | None:
+            self._polled += 1
+            if self._polled == 1:
+                return None
+            if self._create_html:
+                out_idx = self.cmd.index("-o") + 1
+                out_dir = Path(self.cmd[out_idx])
+                (out_dir / "index.html").write_text("new-archive", encoding="utf-8")
+            return self._rc
+
+    def run_export_case(create_html: bool, rc: int, job_id: str) -> Path:
+        read_chunks = [b"Enter backup password: ", b""]
+
+        def fake_popen(cmd: list[str], **kwargs: object) -> _FakePtyProc:
+            assert "ios-backup-secret" not in " ".join(cmd)
+            assert "env" not in kwargs or kwargs["env"] is None
+            pty_calls.append({"cmd": cmd, "kwargs": kwargs})
+            return _FakePtyProc(cmd, create_html=create_html, rc=rc)
+
+        def fake_os_read(fd: int, _n: int) -> bytes:
+            assert fd == 1001
+            return read_chunks.pop(0) if read_chunks else b""
+
+        def fake_os_write(fd: int, data: bytes) -> int:
+            assert fd == 1001
+            written_to_pty.append(data)
+            return len(data)
+
+        with (
+            mock.patch.object(runner.pty, "openpty", return_value=(1001, 1002)),
+            mock.patch.object(runner.subprocess, "Popen", side_effect=fake_popen),
+            mock.patch.object(runner.selectors, "DefaultSelector", _FakeSelector),
+            mock.patch.object(runner.os, "set_blocking"),
+            mock.patch.object(runner.os, "read", side_effect=fake_os_read),
+            mock.patch.object(runner.os, "write", side_effect=fake_os_write),
+            mock.patch.object(runner.os, "close"),
+            mock.patch.object(runner, "_terminate_process_group"),
+            mock.patch.object(runner, "chown_recursive") as m_chown,
+        ):
+            res = r._run_export_stage(
+                device_root=device_root,
+                backup_udid_dir=backup_udid_dir,
+                password="ios-backup-secret",
+                job_id=job_id,
+                hard_deadline=1e12,
+                cancel_event=threading.Event(),
+            )
+            m_chown.assert_called_once()
+            return res
+
+    # Failure in staging leaves existing imessage-archive completely intact
+    with pytest.raises(runner.BackupJobError, match="without producing any HTML output"):
+        run_export_case(create_html=False, rc=0, job_id="job-fail")
+    assert (archive_dir / "index.html").read_text(encoding="utf-8") == "old-archive"
+    assert not (device_root / "imessage-archive.staging.job-fail").exists()
+
+    # Success atomically swaps staging -> imessage-archive
+    written_to_pty.clear()
+    pty_calls.clear()
+    out_path = run_export_case(create_html=True, rc=0, job_id="job-ok")
+    assert out_path == archive_dir
+    assert (archive_dir / "index.html").read_text(encoding="utf-8") == "new-archive"
+    assert b"ios-backup-secret\n" in written_to_pty
+    cmd = pty_calls[0]["cmd"]
+    assert cmd[:4] == ["imessage-exporter", "-a", "iOS", "-p"]  # type: ignore[index]
+    assert "-f" in cmd and "html" in cmd  # type: ignore[operator]
+    assert "-c" in cmd and "full" in cmd  # type: ignore[operator]
+
+
+def test_chown_recursive_tolerates_permission_error(tmp_path: Path) -> None:
+    target = tmp_path / "dir"
+    target.mkdir()
+    (target / "file.txt").write_text("x", encoding="utf-8")
+    with mock.patch.object(runner.os, "chown", side_effect=PermissionError("not root")):
+        runner.chown_recursive(target, 99, 100)
+
+
+def test_runner_restic_init_backup_and_forget(tmp_path: Path) -> None:
+    cfg = _make_config(tmp_path)
+    _seed_secrets(cfg)
+    r = runner.BackupRunner(cfg)
+    device_root = cfg.device_backup_root("willy-iphone")
+    latest_dir = device_root / "latest"
+    archive_dir = device_root / "imessage-archive"
+    latest_dir.mkdir(parents=True, exist_ok=True)
+    archive_dir.mkdir(parents=True, exist_ok=True)
+
+    calls: list[list[str]] = []
+
+    def fake_simple(cmd: list[str], **_kwargs: object) -> tuple[int, str]:
+        calls.append(cmd)
+        if "snapshots" in cmd:
+            return (1, "not initialized")
+        return (0, "")
+
+    with mock.patch.object(r, "_run_simple_command", side_effect=fake_simple):
+        r._run_restic_stage(
+            device_root=device_root,
+            restic_pass_file=cfg.restic_password_file,
+            targets=[latest_dir, archive_dir],
+            hard_deadline=1e12,
+            cancel_event=threading.Event(),
+        )
+
+    assert len(calls) == 4
+    assert calls[0][:5] == [
+        "restic",
+        "-r",
+        str(device_root / "restic-repo"),
+        "--password-file",
+        str(cfg.restic_password_file),
+    ]
+    assert calls[0][-1] == "snapshots"
+    assert calls[1][-1] == "init"
+    assert "backup" in calls[2]
+    assert calls[3][5:] == [
+        "forget",
+        "--prune",
+        "--keep-daily",
+        "7",
+        "--keep-weekly",
+        "4",
+        "--keep-monthly",
+        "12",
+        "--keep-yearly",
+        "3",
+    ]
+
+
+# ---------------------------------------------------------------------------
+# 4. server.py tests
+# ---------------------------------------------------------------------------
+
+
+def _http_req(
+    port: int,
+    method: str,
+    path: str,
+    token: str | None = None,
+    body: bytes | None = None,
+) -> tuple[int, dict[str, object]]:
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5.0)
+    headers: dict[str, str] = {}
+    if token is not None:
+        headers["Authorization"] = f"Bearer {token}"
+    if body is not None:
+        headers["Content-Type"] = "application/json"
+    conn.request(method, path, body=body, headers=headers)
+    resp = conn.getresponse()
+    raw = resp.read().decode("utf-8")
+    conn.close()
+    return resp.status, json.loads(raw)
+
+
+def test_server_auth_and_routes(tmp_path: Path) -> None:
+    cfg = _make_config(tmp_path)
+    gate = threading.Event()
+    started = threading.Event()
+    captured_timeouts: list[int | None] = []
+
+    class _MockRunner:
+        def run_backup_job(
+            self,
+            device: config.DeviceConfig,
+            job_id: str,
+            cancel_event: threading.Event,
+            passcode_wait_timeout: int | None = None,
+            usb_mode: bool = False,
+            stage_callback: object = None,
+        ) -> runner.JobResult:
+            _ = (usb_mode, stage_callback)
+            captured_timeouts.append(passcode_wait_timeout)
+            started.set()
+            gate.wait(timeout=2.0)
+            status = "cancelled" if cancel_event.is_set() else "succeeded"
+            return runner.JobResult(
+                job_id=job_id,
+                device=device.name,
+                status=status,
+                error_code="cancelled" if cancel_event.is_set() else None,
+                error_message=None,
+                started_at="2026-12-29T06:00:00Z",
+                finished_at="2026-12-29T06:00:01Z",
+                duration_seconds=1,
+                stage="done",
+                backup_bytes=123,
+            )
+
+    mgr = server.JobManager(cfg, runner=_MockRunner())  # type: ignore[arg-type]
+    srv = server.create_server(cfg, host="127.0.0.1", port=0, manager=mgr)
+    port = srv.server_address[1]
+    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread.start()
+
+    try:
+        # GET /health needs no auth
+        code, body = _http_req(port, "GET", "/health")
+        assert code == 200
+        assert body == {"status": "ok"}
+
+        # Protected routes require valid Bearer token
+        for method, path, payload in (
+            ("GET", "/status", None),
+            ("POST", "/backup", b'{"device":"willy-iphone"}'),
+            ("POST", "/cancel", None),
+        ):
+            c_no, _ = _http_req(port, method, path, body=payload)
+            c_bad, _ = _http_req(port, method, path, token="wrong", body=payload)
+            assert c_no == 401
+            assert c_bad == 401
+
+        # GET /status idle
+        code, body = _http_req(port, "GET", "/status", token="test-bearer-token")
+        assert code == 200
+        assert body["state"] == "idle"
+        assert body["configured_devices"] == ["willy-iphone"]
+
+        # POST /cancel when idle -> 200
+        code, body = _http_req(port, "POST", "/cancel", token="test-bearer-token")
+        assert code == 200
+        assert body["status"] == "idle"
+
+        # POST /backup validation (400 / 404)
+        for bad_payload in (b"{bad", b'{"device":"../bad"}', b"{}"):
+            code, _ = _http_req(
+                port, "POST", "/backup", token="test-bearer-token", body=bad_payload
+            )
+            assert code == 400
+
+        code, body = _http_req(
+            port,
+            "POST",
+            "/backup",
+            token="test-bearer-token",
+            body=b'{"device":"unknown-ipad"}',
+        )
+        assert code == 404
+        assert body["error"] == "unknown_device"
+
+        # POST /backup valid -> 202 and clamps passcode_wait_timeout=10 -> 30
+        code, body = _http_req(
+            port,
+            "POST",
+            "/backup",
+            token="test-bearer-token",
+            body=b'{"device":"willy-iphone","passcode_wait_timeout":10}',
+        )
+        assert code == 202
+        assert body["status"] == "accepted"
+        assert started.wait(timeout=2.0)
+
+        # Single-flight conflict -> 409
+        code, body = _http_req(
+            port,
+            "POST",
+            "/backup",
+            token="test-bearer-token",
+            body=b'{"device":"willy-iphone"}',
+        )
+        assert code == 409
+        assert body["error"] == "job_already_running"
+
+        # POST /cancel while running -> 202
+        code, body = _http_req(port, "POST", "/cancel", token="test-bearer-token")
+        assert code == 202
+        assert body["status"] == "cancelling"
+
+        gate.set()
+        mgr.shutdown(wait_timeout=2.0)
+        assert captured_timeouts == [30]
+
+        # External /config/.job.lock held -> 409
+        with config.acquire_job_lock(
+            cfg.job_lock_path, metadata={"holder": "usb-backup", "device": "willy-iphone"}
+        ):
+            code, body = _http_req(
+                port,
+                "POST",
+                "/backup",
+                token="test-bearer-token",
+                body=b'{"device":"willy-iphone"}',
+            )
+            assert code == 409
+            assert body["error"] == "job_already_running"
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_server_fail_closed_when_token_empty(tmp_path: Path) -> None:
+    cfg = _make_config(tmp_path, worker_auth_token="")
+    srv = server.create_server(cfg, host="127.0.0.1", port=0)
+    port = srv.server_address[1]
+    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread.start()
+    try:
+        code, _ = _http_req(port, "GET", "/health")
+        assert code == 200
+        code, _ = _http_req(port, "GET", "/status", token="")
+        assert code == 401
+        code, _ = _http_req(port, "POST", "/backup", token="", body=b'{"device":"willy-iphone"}')
+        assert code == 401
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+# ---------------------------------------------------------------------------
+# 5. cli.py tests
+# ---------------------------------------------------------------------------
+
+
+def test_cli_pair_saves_devices_json(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cfg = _make_config(tmp_path, devices={})
+    monkeypatch.setattr(cli.WorkerConfig, "from_env", classmethod(lambda cls: cfg))
+
+    cmds: list[list[str]] = []
+
+    def fake_run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        cmds.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(cli.subprocess, "run", fake_run)
+    monkeypatch.setattr(cli, "detect_usb_udid", lambda _u: "00008130-NEWUDID")
+
+    rc = cli.main(["pair", "--name", "willy-iphone", "--ip", "192.168.1.50"])
+    assert rc == 0
+    assert cmds == [
+        ["pymobiledevice3", "lockdown", "pair"],
+        ["pymobiledevice3", "lockdown", "wifi-connections", "on"],
+        ["pymobiledevice3", "lockdown", "remotepairing", "--pair"],
+    ]
+    loaded = config.load_devices_json(cfg.devices_json_path)
+    assert loaded["willy-iphone"].udid == "00008130-NEWUDID"
+    assert loaded["willy-iphone"].ip == "192.168.1.50"
+
+
+def test_cli_enable_encryption_in_process_no_argv_secret(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = _make_config(tmp_path)
+    monkeypatch.setattr(cli.WorkerConfig, "from_env", classmethod(lambda cls: cfg))
+
+    prompts = iter(["top-secret-ios", "top-secret-ios", "top-secret-restic", "top-secret-restic"])
+    monkeypatch.setattr(cli.getpass, "getpass", lambda _p: next(prompts))
+
+    # Fail if any subprocess is invoked during enable-encryption
+    def forbid_subprocess(*args: object, **kwargs: object) -> object:
+        raise AssertionError(f"Unexpected subprocess call: {args} {kwargs}")
+
+    monkeypatch.setattr(cli.subprocess, "run", forbid_subprocess)
+    monkeypatch.setattr(cli.subprocess, "Popen", forbid_subprocess)
+
+    # Mock pymobiledevice3 Python API modules used inside _enable_encryption_async
+    changed_passwords: list[tuple[str, str, str]] = []
+    lifecycle: dict[str, bool] = {
+        "lockdown_entered": False,
+        "lockdown_exited": False,
+        "mb2_entered": False,
+        "mb2_exited": False,
+    }
+
+    class _FakeLockdown:
+        async def __aenter__(self) -> _FakeLockdown:
+            lifecycle["lockdown_entered"] = True
+            return self
+
+        async def __aexit__(self, *_exc: object) -> None:
+            lifecycle["lockdown_exited"] = True
+
+    class _FakeMb2:
+        def __init__(self, _lockdown: object) -> None:
+            self.will_encrypt = False
+
+        async def __aenter__(self) -> _FakeMb2:
+            lifecycle["mb2_entered"] = True
+            return self
+
+        async def __aexit__(self, *_exc: object) -> None:
+            lifecycle["mb2_exited"] = True
+
+        async def change_password(
+            self, backup_directory: str = ".", old: str = "", new: str = ""
+        ) -> None:
+            assert lifecycle["lockdown_entered"] is True
+            assert lifecycle["mb2_entered"] is True
+            assert backup_directory
+            changed_passwords.append((backup_directory, old, new))
+
+    fake_pmd3 = types.ModuleType("pymobiledevice3")
+    fake_lockdown_mod = types.ModuleType("pymobiledevice3.lockdown")
+    fake_lockdown_mod.create_using_usbmux = lambda **_kw: _FakeLockdown()  # type: ignore[attr-defined]
+    fake_services = types.ModuleType("pymobiledevice3.services")
+    fake_mb2_mod = types.ModuleType("pymobiledevice3.services.mobilebackup2")
+    fake_mb2_mod.Mobilebackup2Service = _FakeMb2  # type: ignore[attr-defined]
+
+    monkeypatch.setitem(sys.modules, "pymobiledevice3", fake_pmd3)
+    monkeypatch.setitem(sys.modules, "pymobiledevice3.lockdown", fake_lockdown_mod)
+    monkeypatch.setitem(sys.modules, "pymobiledevice3.services", fake_services)
+    monkeypatch.setitem(sys.modules, "pymobiledevice3.services.mobilebackup2", fake_mb2_mod)
+
+    rc = cli.main(["enable-encryption", "--name", "willy-iphone"])
+    assert rc == 0
+    expected_dir = str(cfg.device_backup_root("willy-iphone") / "latest")
+    assert changed_passwords == [(expected_dir, "", "top-secret-ios")]
+    assert lifecycle == {
+        "lockdown_entered": True,
+        "lockdown_exited": True,
+        "mb2_entered": True,
+        "mb2_exited": True,
+    }
+    assert stat.S_IMODE(cfg.device_pass_path("willy-iphone").stat().st_mode) == 0o600
+    assert stat.S_IMODE(cfg.restic_password_file.stat().st_mode) == 0o600
+
+
+def test_cli_usb_backup_and_export_only_lock_and_inhibit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = _make_config(tmp_path)
+    _seed_secrets(cfg)
+    monkeypatch.setattr(cli.WorkerConfig, "from_env", classmethod(lambda cls: cfg))
+
+    inhibit_events: list[str] = []
+
+    class _SpyInhibit:
+        def __init__(self, **_kwargs: object) -> None:
+            pass
+
+        def acquire(self) -> None:
+            inhibit_events.append("acquire")
+
+        def release(self) -> None:
+            inhibit_events.append("release")
+
+    monkeypatch.setattr(cli, "SleepInhibitManager", _SpyInhibit)
+
+    class _FakeCliRunner:
+        def __init__(self, _cfg: config.WorkerConfig) -> None:
+            pass
+
+        def run_backup_job(self, **_kwargs: object) -> runner.JobResult:
+            # Lock must be held while running
+            assert not config.JobFileLock(cfg.job_lock_path).acquire()
+            return runner.JobResult(
+                job_id="usb-1",
+                device="willy-iphone",
+                status="failed",
+                error_code="backup_failed",
+                error_message="boom",
+                started_at="2026-12-29T06:00:00Z",
+                finished_at="2026-12-29T06:00:01Z",
+                duration_seconds=1,
+                stage="backup",
+                backup_bytes=None,
+            )
+
+        def run_export_only(self, **kwargs: object) -> runner.JobResult:
+            assert kwargs["with_restic"] is True
+            assert not config.JobFileLock(cfg.job_lock_path).acquire()
+            return runner.JobResult(
+                job_id="exp-1",
+                device="willy-iphone",
+                status="succeeded",
+                error_code=None,
+                error_message=None,
+                started_at="2026-12-29T06:00:00Z",
+                finished_at="2026-12-29T06:00:01Z",
+                duration_seconds=1,
+                stage="done",
+                backup_bytes=555,
+            )
+
+    monkeypatch.setattr(cli, "BackupRunner", _FakeCliRunner)
+
+    # Even on failure, inhibit is released in finally and lock is released
+    rc_usb = cli.main(["usb-backup", "--name", "willy-iphone"])
+    assert rc_usb == 1
+    assert inhibit_events == ["acquire", "release"]
+
+    inhibit_events.clear()
+    rc_exp = cli.main(["export-only", "--name", "willy-iphone", "--with-restic"])
+    assert rc_exp == 0
+    assert inhibit_events == ["acquire", "release"]
+
+    # Contention check: external lock blocks export-only cleanly
+    stderr_buf = io.StringIO()
+    monkeypatch.setattr(sys, "stderr", stderr_buf)
+    with config.acquire_job_lock(cfg.job_lock_path):
+        rc_busy = cli.main(["export-only", "--name", "willy-iphone"])
+    assert rc_busy == 1
+    assert "already running" in stderr_buf.getvalue()

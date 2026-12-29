@@ -1,0 +1,17 @@
+.git
+.github
+.venv
+venv
+.pytest_cache
+.ruff_cache
+__pycache__
+*.pyc
+*.pyo
+.coverage
+htmlcov
+.env
+config
+secrets
+backups
+*.pass
+devices.json

@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Container version="2">
+  <Name>iphone-backup-worker</Name>
+  <Repository>ghcr.io/willyzha/iphone-backup-worker:latest</Repository>
+  <Registry>https://ghcr.io/willyzha/iphone-backup-worker</Registry>
+  <Network>host</Network>
+  <Shell>bash</Shell>
+  <Privileged>true</Privileged>
+  <Support>https://github.com/willyzha/iphone-backup-worker/issues</Support>
+  <Project>https://github.com/willyzha/iphone-backup-worker</Project>
+  <ReadMe>https://github.com/willyzha/iphone-backup-worker/blob/main/README.md</ReadMe>
+  <Overview>
+    Automated encrypted iPhone/iPad backup, browsable iMessage HTML archive (imessage-exporter), and deduplicated restic snapshot worker for Unraid. Runs job-scoped Wi-Fi RemotePairing backups via pymobiledevice3 and coordinates sleep inhibition with unraid-sleep-wake-manager.
+  </Overview>
+  <Category>Backup: Tools:</Category>
+  <WebUI>http://[IP]:9872/health</WebUI>
+  <ExtraParams></ExtraParams>
+
+  <Config Name="Worker API Port" Target="WORKER_PORT" Default="9872" Mode="" Description="HTTP API listening port (host network mode). Must match WORKER_URL on the HA coordinator." Type="Variable" Display="always" Required="true" Mask="false">9872</Config>
+
+  <Config Name="Appdata Storage (Config)" Target="/config" Default="/mnt/user/appdata/iphone-backup-worker" Mode="rw" Description="Persistent storage on Unraid for lockdown records, RemotePairing credentials, devices.json, and 0600 encryption secrets." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/iphone-backup-worker</Config>
+
+  <Config Name="Backup Root Directory (Unraid Share)" Target="/mnt/user/backups/iphone" Default="/mnt/user/backups/iphone" Mode="rw" Description="Unraid share path where per-device latest backups, browsable iMessage HTML archives, and restic repositories are stored." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/backups/iphone</Config>
+
+  <Config Name="Sleep Wake Manager Inhibit Dir" Target="/var/run/sleep.wake.manager" Default="/var/run/sleep.wake.manager" Mode="rw" Description="Host directory used by unraid-sleep-wake-manager to prevent S3 sleep while a backup job is active." Type="Path" Display="always" Required="true" Mask="false">/var/run/sleep.wake.manager</Config>
+
+  <Config Name="Worker Auth Token" Target="WORKER_AUTH_TOKEN" Default="" Mode="" Description="Bearer token required by /status, /backup, and /cancel. Must match WORKER_AUTH_TOKEN in the coordinator secret env." Type="Variable" Display="always" Required="true" Mask="true"></Config>
+
+  <Config Name="Configured Devices" Target="DEVICES" Default="willy-iphone=UDID@192.168.1.50" Mode="" Description="Comma-separated list of devices in name=UDID@IP format (or manage via /config/devices.json)." Type="Variable" Display="always" Required="true" Mask="false">willy-iphone=UDID@192.168.1.50</Config>
+
+  <Config Name="PUID" Target="PUID" Default="99" Mode="" Description="Container User ID applied to backup outputs and SMB archives (99 is Unraid 'nobody')." Type="Variable" Display="advanced" Required="true" Mask="false">99</Config>
+
+  <Config Name="PGID" Target="PGID" Default="100" Mode="" Description="Container Group ID applied to backup outputs and SMB archives (100 is Unraid 'users')." Type="Variable" Display="advanced" Required="true" Mask="false">100</Config>
+
+  <Config Name="Timezone" Target="TZ" Default="America/Los_Angeles" Mode="" Description="Container timezone for logs and timestamps." Type="Variable" Display="advanced" Required="false" Mask="false">America/Los_Angeles</Config>
+</Container>
