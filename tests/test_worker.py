@@ -5,6 +5,8 @@ from __future__ import annotations
 import http.client
 import io
 import json
+import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -15,7 +17,7 @@ from unittest import mock
 
 import pytest
 
-from iphone_backup_worker import cli, config, inhibit, runner, server
+from iphone_backup_worker import cli, config, inhibit, runner, server, webui
 
 
 def _make_config(tmp_path: Path, **overrides: object) -> config.WorkerConfig:
@@ -1378,3 +1380,108 @@ def test_bypass_local_auth_from_env() -> None:
     assert config.WorkerConfig.from_env({"BYPASS_LOCAL_AUTH": "false"}).bypass_local_auth is False
     with pytest.raises(config.ConfigError):
         config.WorkerConfig.from_env({"BYPASS_LOCAL_AUTH": "maybe"})
+
+
+def test_webui_embedded_javascript_has_valid_string_escapes(tmp_path: Path) -> None:
+    html = webui.render_index_html()
+    match = re.search(r"<script>(.*?)</script>", html, re.S)
+    assert match is not None
+    script = match.group(1)
+
+    assert r"\n# Run on both 192.168.1.12 and 192.168.1.11:\n" in script
+    assert r'{\n    name = "' in script
+    assert r'}).join("\n");' in script
+
+    i = 0
+    n = len(script)
+    line = 1
+    prev_sig = ""
+    while i < n:
+        ch = script[i]
+        if ch == "/" and i + 1 < n and script[i + 1] == "/":
+            i += 2
+            while i < n and script[i] != "\n":
+                i += 1
+            continue
+        if ch == "/" and i + 1 < n and script[i + 1] == "*":
+            end = script.find("*/", i + 2)
+            assert end != -1, f"Unterminated block comment at line {line}"
+            line += script.count("\n", i, end + 2)
+            i = end + 2
+            continue
+        if ch == "/" and (prev_sig == "" or prev_sig in "(,=:[!&|?;{\n"):
+            i += 1
+            in_char_class = False
+            while i < n:
+                rch = script[i]
+                assert rch not in ("\n", "\r"), f"Unterminated regex literal at line {line}"
+                if rch == "\\":
+                    i += 2
+                    continue
+                if rch == "[":
+                    in_char_class = True
+                elif rch == "]":
+                    in_char_class = False
+                elif rch == "/" and not in_char_class:
+                    i += 1
+                    break
+                i += 1
+            else:
+                pytest.fail(f"Unterminated regex literal at line {line}")
+            prev_sig = "/"
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+            start_line = line
+            i += 1
+            while i < n:
+                sch = script[i]
+                if sch == "\\":
+                    i += 2
+                    continue
+                if sch in ("\n", "\r"):
+                    pytest.fail(f"Raw newline inside {quote} string starting at line {start_line}")
+                if sch == quote:
+                    i += 1
+                    break
+                i += 1
+            else:
+                pytest.fail(f"Unterminated {quote} string starting at line {start_line}")
+            prev_sig = quote
+            continue
+        if ch == "`":
+            start_line = line
+            i += 1
+            while i < n:
+                tch = script[i]
+                if tch == "\\":
+                    if i + 1 < n and script[i + 1] == "\n":
+                        line += 1
+                    i += 2
+                    continue
+                if tch == "\n":
+                    line += 1
+                if tch == "`":
+                    i += 1
+                    break
+                i += 1
+            else:
+                pytest.fail(f"Unterminated template literal starting at line {start_line}")
+            prev_sig = "`"
+            continue
+        if ch == "\n":
+            line += 1
+            prev_sig = "\n"
+        elif ch not in (" ", "\t", "\r"):
+            prev_sig = ch
+        i += 1
+
+    if shutil.which("node") is not None:
+        js_file = tmp_path / "webui.js"
+        js_file.write_text(script, encoding="utf-8")
+        subprocess.run(
+            ["node", "--check", str(js_file)],
+            check=True,
+            capture_output=True,
+            text=True,
+        )

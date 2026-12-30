@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-_INDEX_HTML = """<!doctype html>
+_INDEX_HTML = r"""<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
@@ -224,7 +224,7 @@ _INDEX_HTML = """<!doctype html>
 
     <div id="toast" class="banner"></div>
 
-    <section id="auth-card" class="card">
+    <section id="auth-card" class="card hidden">
       <h2>Unlock with Worker Auth Token</h2>
       <p class="hint">
         Paste your <code>WORKER_AUTH_TOKEN</code> (stored only in this browser tab's
@@ -387,6 +387,7 @@ _INDEX_HTML = """<!doctype html>
       }
 
       function lockUI(msg) {
+        authRequired = true;
         token = "";
         sessionStorage.removeItem(TOKEN_KEY);
         if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
@@ -709,12 +710,18 @@ _INDEX_HTML = """<!doctype html>
             $("app").classList.remove("hidden");
             refreshAll();
           } else if (token) {
-            api("GET", "/status").then(() => {
-              $("auth-card").classList.add("hidden");
-              $("app").classList.remove("hidden");
-              $("lock-btn").classList.remove("hidden");
-              refreshAll();
-            }).catch(() => {});
+            api("GET", "/status")
+              .then(() => {
+                $("auth-card").classList.add("hidden");
+                $("app").classList.remove("hidden");
+                $("lock-btn").classList.remove("hidden");
+                refreshAll();
+              })
+              .catch(() => {
+                $("auth-card").classList.remove("hidden");
+              });
+          } else {
+            $("auth-card").classList.remove("hidden");
           }
         });
     })();
