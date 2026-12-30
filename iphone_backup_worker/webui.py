@@ -869,6 +869,7 @@ _INDEX_HTML = r"""<!doctype html>
       let currentTab = "dashboard";
       let initialTabPicked = false;
       let pollTimer = null;
+      let pendingSizeTimer = null;
       let logTimer = null;
       let elapsedTimer = null;
       let cancelConfirmTimer = null;
@@ -1144,6 +1145,7 @@ _INDEX_HTML = r"""<!doctype html>
         document.title = BASE_TITLE;
         sessionStorage.removeItem(TOKEN_KEY);
         if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
+        if (pendingSizeTimer) { clearTimeout(pendingSizeTimer); pendingSizeTimer = null; }
         $("app").classList.add("hidden");
         $("lock-btn").classList.add("hidden");
         $("auth-card").classList.remove("hidden");
@@ -1653,7 +1655,13 @@ _INDEX_HTML = r"""<!doctype html>
             };
             addPill(d.has_backup_password ? "Encrypted \u2713" : "Needs Encryption", d.has_backup_password ? "ok" : "warn");
             if (d.size_pending && !d.latest_bytes) {
-              addPill("Backup: Updating\u2026", "info", "Backup is actively running; directory size will refresh on completion");
+              addPill(
+                busy ? "Backup: Updating\u2026" : "Backup: Calculating\u2026",
+                "info",
+                busy
+                  ? "Backup is actively running; directory size will refresh on completion"
+                  : "Calculating backup directory size in background\u2026"
+              );
             } else if (d.has_latest_backup) {
               addPill("Backup: " + fmtBytes(d.latest_bytes), "ok");
             } else {
@@ -1825,6 +1833,10 @@ _INDEX_HTML = r"""<!doctype html>
         try {
           const devs = await api("GET", "/api/devices");
           renderDevices(devs, Boolean(lastBusy));
+          if (pendingSizeTimer) { clearTimeout(pendingSizeTimer); pendingSizeTimer = null; }
+          if (!lastBusy && Array.isArray(devs.devices) && devs.devices.some((d) => d.size_pending)) {
+            pendingSizeTimer = setTimeout(refreshDevices, 4000);
+          }
           if (!initialTabPicked) {
             initialTabPicked = true;
             const hashTab = getHashTab();

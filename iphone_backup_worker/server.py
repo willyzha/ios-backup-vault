@@ -150,6 +150,7 @@ class JobManager:
                         "last_job_status": None,
                         "last_job_duration": None,
                         "last_succeeded_at": None,
+                        "last_succeeded_bytes": None,
                     },
                 )
                 if info["last_job_at"] is None:
@@ -158,6 +159,13 @@ class JobManager:
                     info["last_job_duration"] = entry.get("duration_seconds")
                 if info["last_succeeded_at"] is None and entry.get("status") == "succeeded":
                     info["last_succeeded_at"] = entry.get("finished_at") or entry.get("started_at")
+                    raw_bytes = entry.get("backup_bytes")
+                    if (
+                        isinstance(raw_bytes, int)
+                        and not isinstance(raw_bytes, bool)
+                        and raw_bytes > 0
+                    ):
+                        info["last_succeeded_bytes"] = raw_bytes
             return summary
 
     def get_job_log(self) -> dict[str, Any]:
@@ -481,9 +489,11 @@ class JobManager:
             )
         finally:
             try:
-                onboarding.invalidate_device_size_cache(
-                    self.config.device_backup_root(device.name) / "latest"
-                )
+                dev_latest = self.config.device_backup_root(device.name) / "latest"
+                if result is not None and result.backup_bytes is not None:
+                    onboarding.set_device_size_cache(dev_latest, result.backup_bytes)
+                else:
+                    onboarding.invalidate_device_size_cache(dev_latest)
             except Exception:
                 pass
             try:

@@ -1940,43 +1940,63 @@ def test_describe_devices_size_cache_active_skip_and_invalidation(
     (latest_dir / "blob.bin").write_bytes(b"0123456789")
 
     calls = 0
+    scan_done = threading.Event()
 
     def _counting_size(root: Path) -> int:
         nonlocal calls
         calls += 1
-        return runner.compute_dir_size(root)
+        size = runner.compute_dir_size(root)
+        scan_done.set()
+        return size
 
     monkeypatch.setattr(onboarding, "compute_dir_size", _counting_size)
 
-    # Uncached + active_device skips FUSE walk cleanly
-    pending = onboarding.describe_devices(cfg, active_device="willy-iphone")
+    # 1. Uncached + active_device skips background scan completely
+    pending_active = onboarding.describe_devices(cfg, active_device="willy-iphone")
     assert calls == 0
-    assert pending["devices"][0]["latest_bytes"] == 0
-    assert pending["devices"][0]["size_pending"] is True
+    assert pending_active["devices"][0]["latest_bytes"] == 0
+    assert pending_active["devices"][0]["size_pending"] is True
 
-    # First idle call computes and caches size
-    first = onboarding.describe_devices(cfg)
+    # 2. Cold idle call returns immediately and runs a deduplicated background scan
+    cold = onboarding.describe_devices(cfg)
+    assert cold["devices"][0]["latest_bytes"] == 0
+    assert cold["devices"][0]["size_pending"] is True
+    assert scan_done.wait(timeout=3.0)
+    # Wait briefly for thread to store cached value after event set
+    deadline = threading.Event()
+    for _ in range(50):
+        res = onboarding.describe_devices(cfg)
+        if not res["devices"][0]["size_pending"]:
+            break
+        deadline.wait(0.01)
     assert calls == 1
-    assert first["devices"][0]["latest_bytes"] == 10
-    assert first["devices"][0]["size_pending"] is False
+    assert res["devices"][0]["latest_bytes"] == 10
+    assert res["devices"][0]["size_pending"] is False
 
-    # Second call within TTL hits cache
-    second = onboarding.describe_devices(cfg)
+    # 3. set_device_size_cache primes cache directly without walking
+    onboarding.set_device_size_cache(latest_dir, 999)
+    primed = onboarding.describe_devices(cfg)
     assert calls == 1
-    assert second["devices"][0]["latest_bytes"] == 10
+    assert primed["devices"][0]["latest_bytes"] == 999
+    assert primed["devices"][0]["size_pending"] is False
 
-    # Active device reuses cached size without re-walking
-    during_job = onboarding.describe_devices(cfg, active_device="willy-iphone")
-    assert calls == 1
-    assert during_job["devices"][0]["latest_bytes"] == 10
-    assert during_job["devices"][0]["size_pending"] is False
-
-    # Invalidation forces recompute on next idle call
-    (latest_dir / "blob2.bin").write_bytes(b"abcd")
+    # 4. Persisted last_succeeded_bytes seeds cache on cold start when Manifest.db exists
+    (latest_dir / "Manifest.db").write_bytes(b"sqlite")
     onboarding.invalidate_device_size_cache(latest_dir)
-    after = onboarding.describe_devices(cfg)
-    assert calls == 2
-    assert after["devices"][0]["latest_bytes"] == 14
+    seeded = onboarding.describe_devices(
+        cfg,
+        last_jobs={"willy-iphone": {"last_succeeded_bytes": 555}},
+    )
+    assert calls == 1
+    assert seeded["devices"][0]["latest_bytes"] == 555
+    assert seeded["devices"][0]["size_pending"] is False
+
+    # 5. Invalidation clears cached entry cleanly and schedules a fresh background scan
+    scan_done.clear()
+    onboarding.invalidate_device_size_cache(latest_dir)
+    re_cold = onboarding.describe_devices(cfg)
+    assert re_cold["devices"][0]["size_pending"] is True
+    assert scan_done.wait(timeout=3.0)
 
 
 def test_pair_usb_device_retries_password_protected_then_succeeds(

@@ -301,18 +301,25 @@ def has_existing_backup(latest_dir: Path, udid: str) -> bool:
 
 
 def compute_dir_size(root: Path) -> int:
-    """Compute total size in bytes of all regular files under root."""
+    """Compute total size in bytes of all regular files under root using os.scandir."""
     if not root.exists():
         return 0
     total = 0
-    for dirpath, _dirnames, filenames in os.walk(root):
-        for fname in filenames:
-            fpath = Path(dirpath) / fname
-            try:
-                if not fpath.is_symlink():
-                    total += fpath.stat().st_size
-            except OSError:
-                continue
+    stack: list[Path] = [root]
+    while stack:
+        current = stack.pop()
+        try:
+            with os.scandir(current) as it:
+                for entry in it:
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            stack.append(Path(entry.path))
+                        elif entry.is_file(follow_symlinks=False):
+                            total += entry.stat(follow_symlinks=False).st_size
+                    except OSError:
+                        continue
+        except OSError:
+            continue
     return total
 
 

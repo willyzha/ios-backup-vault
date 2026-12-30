@@ -27,10 +27,16 @@ from iphone_backup_worker.runner import compute_dir_size, has_existing_backup
 
 logger = logging.getLogger(__name__)
 
-_SIZE_CACHE_TTL_SECONDS = 30.0
 _SIZE_CACHE_LOCK = threading.Lock()
-_SIZE_CACHE: dict[Path, tuple[float, int]] = {}
+_SIZE_CACHE: dict[Path, int] = {}
+_SIZE_SCAN_IN_FLIGHT: set[Path] = set()
 _LOCKED_DEVICE_PATTERNS = ("password protected", "passwordprotected", "passwordrequired")
+
+
+def set_device_size_cache(latest_dir: Path, size_bytes: int) -> None:
+    """Store a known backup directory size directly in the in-memory cache."""
+    with _SIZE_CACHE_LOCK:
+        _SIZE_CACHE[latest_dir] = max(0, int(size_bytes))
 
 
 def invalidate_device_size_cache(latest_dir: Path | None = None) -> None:
@@ -42,24 +48,52 @@ def invalidate_device_size_cache(latest_dir: Path | None = None) -> None:
             _SIZE_CACHE.pop(latest_dir, None)
 
 
-def _cached_dir_size(latest_dir: Path, skip_walk: bool = False) -> tuple[int, bool]:
-    """Return (bytes, size_pending) with a 30s TTL cache to avoid FUSE walks mid-backup."""
+def _schedule_dir_size_scan(latest_dir: Path) -> None:
+    with _SIZE_CACHE_LOCK:
+        if latest_dir in _SIZE_SCAN_IN_FLIGHT:
+            return
+        _SIZE_SCAN_IN_FLIGHT.add(latest_dir)
+
+    def _scan() -> None:
+        try:
+            size = compute_dir_size(latest_dir)
+            with _SIZE_CACHE_LOCK:
+                _SIZE_CACHE[latest_dir] = size
+        except Exception as exc:
+            logger.debug("Background size scan failed for %s: %s", latest_dir, exc)
+        finally:
+            with _SIZE_CACHE_LOCK:
+                _SIZE_SCAN_IN_FLIGHT.discard(latest_dir)
+
+    threading.Thread(
+        target=_scan,
+        name=f"size-scan-{latest_dir.parent.name}",
+        daemon=True,
+    ).start()
+
+
+def _cached_dir_size(
+    latest_dir: Path,
+    skip_walk: bool = False,
+    persisted_bytes: int | None = None,
+) -> tuple[int, bool]:
+    """Return (bytes, size_pending) without blocking the HTTP request thread."""
     if not latest_dir.is_dir():
         invalidate_device_size_cache(latest_dir)
         return (0, False)
-    now = time.monotonic()
     with _SIZE_CACHE_LOCK:
         cached = _SIZE_CACHE.get(latest_dir)
+    if cached is not None:
+        return (cached, False)
+    if persisted_bytes is not None and persisted_bytes > 0:
+        size_val = int(persisted_bytes)
+        with _SIZE_CACHE_LOCK:
+            _SIZE_CACHE[latest_dir] = size_val
+        return (size_val, False)
     if skip_walk:
-        if cached is not None:
-            return (cached[1], False)
         return (0, True)
-    if cached is not None and (now - cached[0]) < _SIZE_CACHE_TTL_SECONDS:
-        return (cached[1], False)
-    size = compute_dir_size(latest_dir)
-    with _SIZE_CACHE_LOCK:
-        _SIZE_CACHE[latest_dir] = (time.monotonic(), size)
-    return (size, False)
+    _schedule_dir_size_scan(latest_dir)
+    return (0, True)
 
 
 class OnboardingError(RuntimeError):
@@ -593,11 +627,23 @@ def describe_devices(
         latest_dir = dev_root / "latest"
         archive_dir = dev_root / "imessage-archive"
         restic_dir = dev_root / "restic-repo"
+        has_backup = has_existing_backup(latest_dir, dev.udid)
+        job_info = (last_jobs or {}).get(dev.name) or {}
+        raw_persisted = job_info.get("last_succeeded_bytes")
+        persisted_bytes = (
+            raw_persisted
+            if (
+                has_backup
+                and isinstance(raw_persisted, int)
+                and not isinstance(raw_persisted, bool)
+            )
+            else None
+        )
         latest_bytes, size_pending = _cached_dir_size(
             latest_dir,
             skip_walk=(active_device == dev.name),
+            persisted_bytes=persisted_bytes,
         )
-        job_info = (last_jobs or {}).get(dev.name) or {}
 
         items.append(
             {
@@ -605,7 +651,7 @@ def describe_devices(
                 "udid": dev.udid,
                 "ip": dev.ip,
                 "has_backup_password": has_pass,
-                "has_latest_backup": has_existing_backup(latest_dir, dev.udid),
+                "has_latest_backup": has_backup,
                 "has_imessage_archive": (archive_dir / "index.html").is_file()
                 or (archive_dir.is_dir() and any(archive_dir.iterdir())),
                 "has_restic_repo": (restic_dir / "config").is_file(),
