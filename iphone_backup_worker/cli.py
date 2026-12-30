@@ -7,7 +7,6 @@ import asyncio
 import contextlib
 import getpass
 import inspect
-import json
 import logging
 import subprocess
 import sys
@@ -15,6 +14,7 @@ import threading
 from pathlib import Path
 from typing import Any
 
+from iphone_backup_worker import onboarding
 from iphone_backup_worker.config import (
     ConfigError,
     DeviceConfig,
@@ -111,21 +111,9 @@ def detect_usb_udid(preferred_udid: str | None = None) -> str | None:
     udid = asyncio.run(_detect_usb_udid_async(preferred_udid))
     if udid:
         return udid
-    try:
-        proc = subprocess.run(
-            ["pymobiledevice3", "usbmux", "list", "--no-color"],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if proc.returncode == 0 and proc.stdout.strip():
-            entries = json.loads(proc.stdout)
-            if isinstance(entries, list) and entries:
-                first = entries[0]
-                if isinstance(first, dict) and first.get("Identifier"):
-                    return str(first["Identifier"]).strip()
-    except (OSError, json.JSONDecodeError):
-        pass
+    for entry in onboarding.list_usb_devices():
+        if entry.get("udid"):
+            return entry["udid"]
     return preferred_udid
 
 

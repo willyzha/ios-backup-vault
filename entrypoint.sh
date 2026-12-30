@@ -20,8 +20,9 @@ case "$cmd" in
       (
         while true; do
           rm -f /var/run/usbmuxd /var/run/usbmuxd.pid
-          usbmuxd -f >/dev/null 2>&1 || true
-          sleep 2
+          usbmuxd -f || true
+          rm -f /var/run/usbmuxd /var/run/usbmuxd.pid
+          sleep 1
         done
       ) &
     fi

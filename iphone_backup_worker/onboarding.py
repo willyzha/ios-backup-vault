@@ -8,6 +8,7 @@ import inspect
 import json
 import logging
 import subprocess
+import time
 from pathlib import Path
 from typing import Any
 
@@ -62,21 +63,137 @@ async def _open_resource(stack: contextlib.AsyncExitStack, obj: Any) -> Any:
     return obj
 
 
-def list_usb_devices(timeout: int = 10) -> list[dict[str, str]]:
-    """List currently attached USB/usbmux iOS devices via pymobiledevice3."""
+def _has_apple_ios_usb_device(sys_usb_root: Path = Path("/sys/bus/usb/devices")) -> bool:
+    """Return True if sysfs shows an attached Apple iPhone/iPad USB device (05ac:12xx)."""
+    if not sys_usb_root.is_dir():
+        return False
+    for entry in sys_usb_root.iterdir():
+        vendor_path = entry / "idVendor"
+        product_path = entry / "idProduct"
+        if not (vendor_path.is_file() and product_path.is_file()):
+            continue
+        try:
+            vendor = vendor_path.read_text(encoding="utf-8").strip().lower()
+            product = product_path.read_text(encoding="utf-8").strip().lower()
+        except OSError:
+            continue
+        if vendor == "05ac" and product.startswith("12"):
+            return True
+    return False
+
+
+def _nudge_idle_usbmuxd(wait_seconds: float = 3.5) -> bool:
+    """Ask an idle usbmuxd (0 devices) to exit via -x so the supervisor restarts it."""
+    pid_path = Path("/var/run/usbmuxd.pid")
+    sock_path = Path("/var/run/usbmuxd")
+    old_pid = ""
+    try:
+        if pid_path.is_file():
+            old_pid = pid_path.read_text(encoding="utf-8").strip()
+    except OSError:
+        old_pid = ""
+
+    try:
+        subprocess.run(
+            ["usbmuxd", "-x"],
+            capture_output=True,
+            text=True,
+            timeout=3,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        logger.debug("Failed nudging idle usbmuxd: %s", exc)
+        return False
+
+    deadline = time.monotonic() + wait_seconds
+    while time.monotonic() < deadline:
+        time.sleep(0.15)
+        try:
+            new_pid = pid_path.read_text(encoding="utf-8").strip() if pid_path.is_file() else ""
+        except OSError:
+            new_pid = ""
+        if sock_path.is_socket() and new_pid and (not old_pid or new_pid != old_pid):
+            time.sleep(0.35)
+            return True
+    return False
+
+
+async def _list_usb_devices_async(timeout: float = 10.0) -> list[dict[str, str]]:
+    """List attached usbmux devices directly via pymobiledevice3 Python API."""
+    from pymobiledevice3 import usbmux
+    from pymobiledevice3.lockdown import create_using_usbmux
+
+    mux_devices = await asyncio.wait_for(_maybe_await(usbmux.list_devices()), timeout=timeout)
+    per_device_timeout = min(float(timeout), 3.0)
+
+    devices: list[dict[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    for dev in mux_devices:
+        udid = str(getattr(dev, "serial", "") or "").strip()
+        if not udid:
+            continue
+        conn = str(getattr(dev, "connection_type", "") or "USB").strip()
+        key = (udid, conn)
+        if key in seen:
+            continue
+        seen.add(key)
+
+        item: dict[str, str] = {
+            "udid": udid,
+            "connection_type": conn,
+        }
+        try:
+            async with contextlib.AsyncExitStack() as stack:
+                raw_lockdown = await asyncio.wait_for(
+                    _maybe_await(
+                        create_using_usbmux(
+                            serial=udid,
+                            autopair=False,
+                            connection_type=conn,
+                        )
+                    ),
+                    timeout=per_device_timeout,
+                )
+                lockdown = await _open_resource(stack, raw_lockdown)
+                info = getattr(lockdown, "short_info", None)
+                if isinstance(info, dict):
+                    for src_key, dst_key in (
+                        ("DeviceName", "device_name"),
+                        ("ProductType", "product_type"),
+                        ("ProductVersion", "ios_version"),
+                    ):
+                        val = info.get(src_key)
+                        if isinstance(val, str) and val.strip():
+                            item[dst_key] = val.strip()
+        except Exception as exc:
+            logger.debug("Could not query lockdown info for %s (%s): %s", udid, conn, exc)
+
+        devices.append(item)
+
+    devices.sort(key=lambda d: (0 if d["connection_type"].upper() == "USB" else 1, d["udid"]))
+    return devices
+
+
+def _list_usb_devices_cli(timeout: int = 10) -> list[dict[str, str]]:
+    """Fallback CLI listing via `pymobiledevice3 usbmux list`."""
     try:
         proc = subprocess.run(
-            ["pymobiledevice3", "usbmux", "list", "--no-color"],
+            ["pymobiledevice3", "usbmux", "list"],
             capture_output=True,
             text=True,
             timeout=timeout,
             check=False,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
-        logger.warning("Failed listing usbmux devices: %s", exc)
+        logger.warning("Failed listing usbmux devices via CLI: %s", exc)
         return []
 
-    if proc.returncode != 0 or not proc.stdout.strip():
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout).strip()
+        logger.warning("pymobiledevice3 usbmux list failed (rc=%d): %s", proc.returncode, detail)
+        return []
+
+    if not proc.stdout.strip():
         return []
 
     try:
@@ -115,6 +232,31 @@ def list_usb_devices(timeout: int = 10) -> list[dict[str, str]]:
         devices.append(item)
 
     devices.sort(key=lambda d: (0 if d["connection_type"].upper() == "USB" else 1, d["udid"]))
+    return devices
+
+
+def list_usb_devices(timeout: int = 10, allow_rescan: bool = True) -> list[dict[str, str]]:
+    """List currently attached USB/usbmux iOS devices via pymobiledevice3."""
+    try:
+        devices = asyncio.run(_list_usb_devices_async(timeout=float(timeout)))
+    except ImportError:
+        devices = _list_usb_devices_cli(timeout=timeout)
+    except Exception as exc:
+        logger.warning("Failed listing usbmux devices: %s", exc)
+        devices = []
+
+    if (
+        allow_rescan
+        and not any(d["connection_type"].upper() == "USB" for d in devices)
+        and _has_apple_ios_usb_device()
+    ):
+        logger.info(
+            "Apple iOS USB device detected in sysfs but not reported by usbmuxd; "
+            "restarting idle usbmuxd to re-enumerate."
+        )
+        _nudge_idle_usbmuxd()
+        return list_usb_devices(timeout=timeout, allow_rescan=False)
+
     return devices
 
 

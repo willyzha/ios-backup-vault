@@ -1066,26 +1066,48 @@ def test_onboarding_api_end_to_end(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     preserved.parent.mkdir(parents=True, exist_ok=True)
     preserved.write_text("keep-me", encoding="utf-8")
 
-    # Mock USB listing
-    def _fake_subprocess_run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
-        if cmd[:3] == ["pymobiledevice3", "usbmux", "list"]:
-            payload = json.dumps(
-                [
-                    {
-                        "Identifier": "00008130-AAAABBBBCCCCDDDD",
-                        "ConnectionType": "USB",
-                        "DeviceName": "Family iPad",
-                        "ProductType": "iPad14,8",
-                        "ProductVersion": "18.2",
-                    },
-                    {
-                        "Identifier": "00008130-1111222233334444",
-                        "ConnectionType": "Network",
-                        "DeviceName": "Old Net",
-                    },
-                ]
+    # Mock USB listing via direct pymobiledevice3 Python API
+    import pymobiledevice3.lockdown as real_lockdown
+    import pymobiledevice3.usbmux as real_usbmux
+
+    async def _fake_list_devices() -> list[types.SimpleNamespace]:
+        return [
+            types.SimpleNamespace(serial="00008130-1111222233334444", connection_type="Network"),
+            types.SimpleNamespace(serial="00008130-AAAABBBBCCCCDDDD", connection_type="USB"),
+        ]
+
+    class _FakeScanLockdown:
+        def __init__(self, info: dict[str, object]) -> None:
+            self.short_info = info
+
+        async def __aenter__(self) -> _FakeScanLockdown:
+            return self
+
+        async def __aexit__(self, *_exc: object) -> None:
+            pass
+
+    async def _fake_create_usbmux(
+        serial: str | None = None,
+        autopair: bool = True,
+        connection_type: str | None = None,
+    ) -> _FakeScanLockdown:
+        _ = (autopair, connection_type)
+        if serial == "00008130-AAAABBBBCCCCDDDD":
+            return _FakeScanLockdown(
+                {
+                    "Identifier": serial,
+                    "DeviceName": "Family iPad",
+                    "ProductType": "iPad14,8",
+                    "ProductVersion": "18.2",
+                }
             )
-            return subprocess.CompletedProcess(cmd, 0, stdout=payload, stderr="")
+        return _FakeScanLockdown({"Identifier": serial, "DeviceName": "Old Net"})
+
+    monkeypatch.setattr(real_usbmux, "list_devices", _fake_list_devices)
+    monkeypatch.setattr(real_lockdown, "create_using_usbmux", _fake_create_usbmux)
+    monkeypatch.setattr(onboarding, "_has_apple_ios_usb_device", lambda: False)
+
+    def _fake_subprocess_run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
         return subprocess.CompletedProcess(cmd, 0, stdout="ok", stderr="")
 
     monkeypatch.setattr(onboarding.subprocess, "run", _fake_subprocess_run)
@@ -1485,3 +1507,168 @@ def test_webui_embedded_javascript_has_valid_string_escapes(tmp_path: Path) -> N
             capture_output=True,
             text=True,
         )
+
+
+def test_list_usb_devices_python_api_and_locked_device_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import pymobiledevice3.lockdown as real_lockdown
+    import pymobiledevice3.usbmux as real_usbmux
+
+    from iphone_backup_worker import onboarding
+
+    async def _fake_list_devices() -> list[types.SimpleNamespace]:
+        return [
+            types.SimpleNamespace(serial="00008130-NET", connection_type="Network"),
+            types.SimpleNamespace(serial="00008130-USB", connection_type="USB"),
+        ]
+
+    class _FakeLockdown:
+        def __init__(self, info: dict[str, object]) -> None:
+            self.short_info = info
+
+        async def __aenter__(self) -> _FakeLockdown:
+            return self
+
+        async def __aexit__(self, *_exc: object) -> None:
+            pass
+
+    async def _fake_create_usbmux(
+        serial: str | None = None,
+        autopair: bool = True,
+        connection_type: str | None = None,
+    ) -> _FakeLockdown:
+        _ = (autopair, connection_type)
+        if serial == "00008130-USB":
+            raise RuntimeError("locked")
+        # Deliberately omit ConnectionType to match pymobiledevice3 11.x short_info
+        return _FakeLockdown(
+            {
+                "Identifier": serial,
+                "DeviceName": "Living Room iPad",
+                "ProductType": "iPad14,8",
+                "ProductVersion": "18.2",
+            }
+        )
+
+    monkeypatch.setattr(real_usbmux, "list_devices", _fake_list_devices)
+    monkeypatch.setattr(real_lockdown, "create_using_usbmux", _fake_create_usbmux)
+    monkeypatch.setattr(onboarding, "_has_apple_ios_usb_device", lambda: False)
+
+    devices = onboarding.list_usb_devices()
+    assert devices == [
+        {
+            "udid": "00008130-USB",
+            "connection_type": "USB",
+        },
+        {
+            "udid": "00008130-NET",
+            "connection_type": "Network",
+            "device_name": "Living Room iPad",
+            "product_type": "iPad14,8",
+            "ios_version": "18.2",
+        },
+    ]
+
+
+def test_list_usb_devices_rescan_when_apple_usb_present_in_sysfs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import pymobiledevice3.usbmux as real_usbmux
+
+    from iphone_backup_worker import onboarding
+
+    usb_root = tmp_path / "usb"
+    non_ios = usb_root / "1-1"
+    non_ios.mkdir(parents=True)
+    (non_ios / "idVendor").write_text("1d6b\n", encoding="utf-8")
+    (non_ios / "idProduct").write_text("0002\n", encoding="utf-8")
+    apple_kbd = usb_root / "1-2"
+    apple_kbd.mkdir()
+    (apple_kbd / "idVendor").write_text("05ac\n", encoding="utf-8")
+    (apple_kbd / "idProduct").write_text("024f\n", encoding="utf-8")
+    assert onboarding._has_apple_ios_usb_device(usb_root) is False
+
+    iphone = usb_root / "1-5"
+    iphone.mkdir()
+    (iphone / "idVendor").write_text("05AC\n", encoding="utf-8")
+    (iphone / "idProduct").write_text("12a8\n", encoding="utf-8")
+    assert onboarding._has_apple_ios_usb_device(usb_root) is True
+
+    attempts = 0
+    nudges = 0
+
+    async def _fake_list_devices() -> list[types.SimpleNamespace]:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            return []
+        return [types.SimpleNamespace(serial="00008130-AFTER", connection_type="USB")]
+
+    def _fake_nudge() -> bool:
+        nonlocal nudges
+        nudges += 1
+        return True
+
+    monkeypatch.setattr(real_usbmux, "list_devices", _fake_list_devices)
+    monkeypatch.setattr(onboarding, "_has_apple_ios_usb_device", lambda: True)
+    monkeypatch.setattr(onboarding, "_nudge_idle_usbmuxd", _fake_nudge)
+
+    devices = onboarding.list_usb_devices()
+    assert attempts == 2
+    assert nudges == 1
+    assert devices == [{"udid": "00008130-AFTER", "connection_type": "USB"}]
+
+
+def test_list_usb_devices_cli_fallback_omits_no_color(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from iphone_backup_worker import onboarding
+
+    captured: list[list[str]] = []
+
+    def _fake_run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        captured.append(cmd)
+        payload = json.dumps(
+            [
+                {
+                    "Identifier": "00008130-CLI",
+                    "ConnectionType": "USB",
+                    "DeviceName": "CLI iPhone",
+                }
+            ]
+        )
+        return subprocess.CompletedProcess(cmd, 0, stdout=payload, stderr="")
+
+    monkeypatch.setattr(onboarding.subprocess, "run", _fake_run)
+    devices = onboarding._list_usb_devices_cli()
+    assert captured == [["pymobiledevice3", "usbmux", "list"]]
+    assert "--no-color" not in captured[0]
+    assert devices == [
+        {
+            "udid": "00008130-CLI",
+            "connection_type": "USB",
+            "device_name": "CLI iPhone",
+        }
+    ]
+
+    pkg_dir = Path(onboarding.__file__).parent
+    for fname in ("onboarding.py", "cli.py"):
+        assert "--no-color" not in (pkg_dir / fname).read_text(encoding="utf-8")
+
+
+def test_cli_detect_usb_udid_falls_back_to_onboarding_list(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from iphone_backup_worker import onboarding
+
+    async def _return_none(_preferred: str | None = None) -> str | None:
+        return None
+
+    monkeypatch.setattr(cli, "_detect_usb_udid_async", _return_none)
+    monkeypatch.setattr(
+        onboarding,
+        "list_usb_devices",
+        lambda: [{"udid": "00008130-FALLBACK", "connection_type": "USB"}],
+    )
+    assert cli.detect_usb_udid() == "00008130-FALLBACK"
