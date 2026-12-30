@@ -8,14 +8,16 @@ _INDEX_HTML = r"""<!doctype html>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>iPhone Backup Worker — Device Onboarding &amp; Status</title>
+  <title>iPhone Backup Worker</title>
   <style>
     :root {
       color-scheme: dark;
       --bg: #0b1120;
       --surface: #111827;
       --surface-2: #1e293b;
+      --surface-3: #0f172a;
       --border: rgba(148, 163, 184, 0.18);
+      --border-strong: rgba(148, 163, 184, 0.32);
       --text: #f1f5f9;
       --muted: #94a3b8;
       --accent: #38bdf8;
@@ -25,6 +27,7 @@ _INDEX_HTML = r"""<!doctype html>
       --err: #ef4444;
     }
     * { box-sizing: border-box; }
+    html, body { max-width: 100%; overflow-x: hidden; }
     body {
       margin: 0;
       background: radial-gradient(ellipse at top, rgba(56, 189, 248, 0.12), var(--bg) 55%);
@@ -33,41 +36,68 @@ _INDEX_HTML = r"""<!doctype html>
       line-height: 1.5;
       min-height: 100vh;
     }
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      border: 0;
+    }
     .wrap {
       max-width: 1040px;
       margin: 0 auto;
-      padding: 1.5rem 1.25rem 3rem;
+      padding: 1.25rem 1.25rem 5rem;
     }
     header {
       display: flex;
       flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
-      gap: 1rem;
-      margin-bottom: 1.5rem;
+      gap: 0.75rem 1rem;
+      margin-bottom: 1.15rem;
     }
-    h1 { margin: 0; font-size: 1.5rem; font-weight: 700; letter-spacing: -0.02em; }
-    h2 { margin: 0 0 0.85rem; font-size: 1.05rem; font-weight: 650; }
-    h3 { margin: 0 0 0.5rem; font-size: 0.95rem; font-weight: 600; color: #cbd5e1; }
-    .sub { color: var(--muted); font-size: 0.9rem; margin: 0.2rem 0 0; }
+    h1 { margin: 0; font-size: 1.45rem; font-weight: 700; letter-spacing: -0.02em; }
+    h2 { margin: 0 0 0.75rem; font-size: 1.05rem; font-weight: 650; }
+    h3 { margin: 0 0 0.45rem; font-size: 0.92rem; font-weight: 600; color: #cbd5e1; }
+    .sub { color: var(--muted); font-size: 0.88rem; margin: 0.15rem 0 0; }
     .card {
       background: var(--surface);
       border: 1px solid var(--border);
       border-radius: 14px;
-      padding: 1.25rem;
+      padding: 1.2rem;
       margin-bottom: 1rem;
       box-shadow: 0 10px 30px rgba(0, 0, 0, 0.28);
     }
+    .card-header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.6rem;
+      margin-bottom: 0.75rem;
+    }
+    .card-header h2 { margin: 0; }
     .grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(310px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
       gap: 1rem;
     }
     .row {
       display: flex;
       flex-wrap: wrap;
+      gap: 0.55rem;
+      align-items: center;
+    }
+    .row-between {
+      display: flex;
+      flex-wrap: wrap;
       gap: 0.6rem;
       align-items: center;
+      justify-content: space-between;
     }
     .field {
       display: flex;
@@ -90,42 +120,137 @@ _INDEX_HTML = r"""<!doctype html>
       font-size: 0.92rem;
       width: 100%;
     }
+    input[type="checkbox"] {
+      width: auto;
+      margin: 0;
+      accent-color: var(--accent);
+    }
     input:focus, select:focus {
       outline: 2px solid rgba(56, 189, 248, 0.45);
       border-color: var(--accent);
+    }
+    .pw-wrap {
+      position: relative;
+      display: flex;
+      align-items: center;
+      width: 100%;
+    }
+    .pw-wrap input { padding-right: 4rem; }
+    .pw-toggle {
+      position: absolute;
+      right: 0.35rem;
+      background: transparent;
+      color: var(--muted);
+      border: 1px solid transparent;
+      border-radius: 6px;
+      padding: 0.28rem 0.5rem;
+      font-size: 0.76rem;
+      font-weight: 600;
+    }
+    .pw-toggle:hover:not(:disabled) {
+      background: rgba(148, 163, 184, 0.14);
+      color: var(--text);
     }
     button {
       background: var(--accent);
       color: #082f49;
       border: none;
       border-radius: 8px;
-      padding: 0.55rem 0.95rem;
-      font-size: 0.88rem;
+      padding: 0.52rem 0.92rem;
+      font-size: 0.86rem;
       font-weight: 650;
       cursor: pointer;
-      transition: background 0.15s ease, opacity 0.15s ease;
+      transition: background 0.15s ease, opacity 0.15s ease, border-color 0.15s ease;
     }
     button:hover:not(:disabled) { background: var(--accent-hover); }
-    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    button.sm { padding: 0.34rem 0.65rem; font-size: 0.78rem; border-radius: 7px; }
     button.secondary {
       background: var(--surface-2);
       color: var(--text);
       border: 1px solid var(--border);
     }
     button.secondary:hover:not(:disabled) { background: #334155; }
+    button.ghost {
+      background: transparent;
+      color: var(--muted);
+      border: 1px solid var(--border);
+    }
+    button.ghost:hover:not(:disabled) {
+      color: var(--text);
+      background: rgba(148, 163, 184, 0.1);
+    }
     button.danger {
       background: rgba(239, 68, 68, 0.16);
       color: #fca5a5;
       border: 1px solid rgba(239, 68, 68, 0.35);
     }
     button.danger:hover:not(:disabled) { background: rgba(239, 68, 68, 0.28); }
+    button.danger-solid {
+      background: #dc2626;
+      color: #fff;
+      border: 1px solid #ef4444;
+    }
+    button.danger-solid:hover:not(:disabled) { background: #b91c1c; }
+    button.link-pill {
+      background: rgba(245, 158, 11, 0.14);
+      color: #fcd34d;
+      border: 1px solid rgba(245, 158, 11, 0.35);
+      border-radius: 999px;
+      padding: 0.24rem 0.68rem;
+      font-size: 0.78rem;
+      font-weight: 600;
+    }
+    button.link-pill:hover:not(:disabled) { background: rgba(245, 158, 11, 0.24); }
+    .tabs {
+      display: flex;
+      gap: 0.35rem;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 0.3rem;
+      margin-bottom: 1rem;
+      overflow-x: auto;
+    }
+    .tab-btn {
+      flex: 1 1 auto;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 0.45rem;
+      background: transparent;
+      color: var(--muted);
+      border: 1px solid transparent;
+      border-radius: 9px;
+      padding: 0.52rem 0.85rem;
+      font-size: 0.88rem;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+    .tab-btn:hover:not(:disabled) {
+      color: var(--text);
+      background: rgba(148, 163, 184, 0.08);
+    }
+    .tab-btn.active {
+      background: rgba(56, 189, 248, 0.16);
+      color: #7dd3fc;
+      border-color: rgba(56, 189, 248, 0.38);
+    }
+    .tab-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 999px;
+      background: var(--warn);
+      box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.22);
+      flex-shrink: 0;
+    }
     .pill {
       display: inline-flex;
       align-items: center;
       gap: 0.35rem;
-      padding: 0.2rem 0.6rem;
+      padding: 0.19rem 0.58rem;
       border-radius: 999px;
-      font-size: 0.78rem;
+      font-size: 0.76rem;
       font-weight: 600;
       background: rgba(148, 163, 184, 0.14);
       color: #cbd5e1;
@@ -151,36 +276,102 @@ _INDEX_HTML = r"""<!doctype html>
       color: #7dd3fc;
       border-color: rgba(56, 189, 248, 0.35);
     }
-    .banner {
-      padding: 0.75rem 1rem;
-      border-radius: 10px;
-      font-size: 0.88rem;
-      margin-bottom: 1rem;
-      display: none;
+    .readiness-card {
+      background: linear-gradient(135deg, rgba(245, 158, 11, 0.09), rgba(17, 24, 39, 0.96));
+      border-color: rgba(245, 158, 11, 0.32);
     }
-    .banner.show { display: block; }
-    .banner.ok { background: rgba(34, 197, 94, 0.14); border: 1px solid rgba(34, 197, 94, 0.35); color: #bbf7d0; }
-    .banner.err { background: rgba(239, 68, 68, 0.14); border: 1px solid rgba(239, 68, 68, 0.35); color: #fecaca; }
-    .banner.info { background: rgba(56, 189, 248, 0.14); border: 1px solid rgba(56, 189, 248, 0.35); color: #bae6fd; }
+    .readiness-list {
+      display: flex;
+      flex-direction: column;
+      gap: 0.5rem;
+      margin-top: 0.65rem;
+    }
+    .readiness-item {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+      padding: 0.55rem 0.75rem;
+      border-radius: 9px;
+      background: rgba(15, 23, 42, 0.72);
+      border: 1px solid var(--border);
+      font-size: 0.85rem;
+    }
+    .callout {
+      border-radius: 10px;
+      padding: 0.72rem 0.9rem;
+      font-size: 0.84rem;
+      margin-bottom: 0.85rem;
+      border: 1px solid var(--border);
+      background: var(--surface-3);
+      color: #cbd5e1;
+    }
+    .callout.info {
+      border-color: rgba(56, 189, 248, 0.35);
+      background: rgba(56, 189, 248, 0.09);
+      color: #bae6fd;
+    }
+    .callout.warn {
+      border-color: rgba(245, 158, 11, 0.38);
+      background: rgba(245, 158, 11, 0.1);
+      color: #fde68a;
+    }
+    .callout.err {
+      border-color: rgba(239, 68, 68, 0.42);
+      background: rgba(239, 68, 68, 0.12);
+      color: #fecaca;
+    }
+    .preflight-steps {
+      margin: 0.3rem 0 0;
+      padding-left: 1.2rem;
+    }
+    .preflight-steps li { margin: 0.18rem 0; }
     .device-card {
       background: var(--surface-2);
       border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 0.9rem 1rem;
+      border-radius: 11px;
+      padding: 0.95rem 1rem;
       margin-bottom: 0.75rem;
+      transition: border-color 0.2s ease, box-shadow 0.2s ease;
     }
-    .device-top {
-      display: flex;
-      flex-wrap: wrap;
-      justify-content: space-between;
+    .device-card:last-child { margin-bottom: 0; }
+    .device-card.highlight {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.28);
+    }
+    .device-name { font-size: 1rem; font-weight: 680; }
+    .copy-chip {
+      display: inline-flex;
       align-items: center;
-      gap: 0.5rem;
-      margin-bottom: 0.5rem;
+      gap: 0.3rem;
+      background: rgba(15, 23, 42, 0.7);
+      color: var(--muted);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 0.15rem 0.45rem;
+      font-size: 0.76rem;
+      font-weight: 500;
     }
+    .copy-chip:hover:not(:disabled) {
+      background: rgba(56, 189, 248, 0.14);
+      color: #bae6fd;
+      border-color: rgba(56, 189, 248, 0.35);
+    }
+    .ip-input { max-width: 210px; min-width: 150px; }
     .mono {
       font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
       font-size: 0.82rem;
     }
+    .code-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+      margin-top: 0.75rem;
+    }
+    .code-head:first-of-type { margin-top: 0.25rem; }
+    .code-head h3 { margin: 0; }
     pre {
       background: #020617;
       border: 1px solid var(--border);
@@ -188,30 +379,48 @@ _INDEX_HTML = r"""<!doctype html>
       padding: 0.8rem;
       overflow-x: auto;
       font-size: 0.8rem;
-      margin: 0.4rem 0 0;
+      margin: 0.35rem 0 0;
       color: #e2e8f0;
     }
     .usb-chip {
       display: inline-flex;
       align-items: center;
       gap: 0.4rem;
-      padding: 0.35rem 0.7rem;
+      padding: 0.36rem 0.72rem;
       border-radius: 8px;
-      background: rgba(56, 189, 248, 0.12);
-      border: 1px solid rgba(56, 189, 248, 0.35);
+      background: rgba(56, 189, 248, 0.1);
+      border: 1px solid rgba(56, 189, 248, 0.32);
       color: #bae6fd;
       cursor: pointer;
-      font-size: 0.82rem;
+      font-size: 0.8rem;
+      text-align: left;
     }
-    .usb-chip:hover { background: rgba(56, 189, 248, 0.24); }
+    .usb-chip:hover { background: rgba(56, 189, 248, 0.22); }
+    .usb-chip.selected {
+      background: rgba(56, 189, 248, 0.28);
+      border-color: var(--accent);
+      color: #e0f2fe;
+      box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.25);
+    }
     .hidden { display: none !important; }
-    .hint { font-size: 0.82rem; color: var(--muted); margin: 0.25rem 0 0.75rem; }
+    .hint { font-size: 0.82rem; color: var(--muted); margin: 0.2rem 0 0.7rem; }
+    .match-ok { color: #86efac; font-size: 0.78rem; margin: -0.35rem 0 0.65rem; }
+    .match-err { color: #fca5a5; font-size: 0.78rem; margin: -0.35rem 0 0.65rem; }
+    .checkbox-row {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      font-size: 0.84rem;
+      color: #cbd5e1;
+      margin: 0.25rem 0 0.75rem;
+      cursor: pointer;
+    }
     .job-progress { margin-top: 0.65rem; }
     .stage-steps {
       display: flex;
       flex-wrap: wrap;
       gap: 0.4rem;
-      margin-top: 0.6rem;
+      margin-top: 0.55rem;
     }
     .stage-step {
       font-size: 0.75rem;
@@ -265,6 +474,138 @@ _INDEX_HTML = r"""<!doctype html>
       0% { left: -35%; }
       100% { left: 100%; }
     }
+    details.log-drawer {
+      margin-top: 0.8rem;
+      border-top: 1px solid var(--border);
+      padding-top: 0.65rem;
+    }
+    details.card > summary, details.log-drawer > summary {
+      list-style: none;
+      cursor: pointer;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+      user-select: none;
+    }
+    details.card > summary::-webkit-details-marker,
+    details.log-drawer > summary::-webkit-details-marker { display: none; }
+    .summary-title {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.45rem;
+      font-weight: 650;
+      font-size: 0.92rem;
+    }
+    .summary-caret {
+      display: inline-block;
+      color: var(--muted);
+      transition: transform 0.15s ease;
+      font-size: 0.78rem;
+    }
+    details[open] > summary .summary-caret { transform: rotate(90deg); }
+    pre.log-view {
+      max-height: 220px;
+      overflow-y: auto;
+      font-size: 0.76rem;
+      line-height: 1.45;
+      white-space: pre-wrap;
+      word-break: break-word;
+      margin-top: 0.55rem;
+    }
+    .history-table-wrap {
+      overflow-x: auto;
+      margin-top: 0.7rem;
+    }
+    table.history-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.82rem;
+    }
+    table.history-table th, table.history-table td {
+      text-align: left;
+      padding: 0.5rem 0.6rem;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+      white-space: nowrap;
+    }
+    table.history-table td.err-col {
+      white-space: normal;
+      min-width: 140px;
+      color: #fca5a5;
+    }
+    table.history-table th {
+      color: var(--muted);
+      font-size: 0.76rem;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+    }
+    table.history-table tr:last-child td { border-bottom: none; }
+    .toast-stack {
+      position: fixed;
+      right: 1rem;
+      bottom: 1rem;
+      z-index: 100;
+      display: flex;
+      flex-direction: column;
+      gap: 0.55rem;
+      width: min(400px, calc(100vw - 2rem));
+      pointer-events: none;
+    }
+    .toast-item {
+      pointer-events: auto;
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 0.65rem;
+      padding: 0.72rem 0.85rem;
+      border-radius: 10px;
+      font-size: 0.85rem;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+      border: 1px solid var(--border-strong);
+      background: #0f172a;
+      color: var(--text);
+    }
+    .toast-item.ok {
+      border-color: rgba(34, 197, 94, 0.45);
+      background: #052e16;
+      color: #dcfce7;
+    }
+    .toast-item.err {
+      border-color: rgba(239, 68, 68, 0.5);
+      background: #450a0a;
+      color: #fee2e2;
+    }
+    .toast-item.info {
+      border-color: rgba(56, 189, 248, 0.45);
+      background: #082f49;
+      color: #e0f2fe;
+    }
+    .toast-close {
+      background: transparent;
+      color: inherit;
+      opacity: 0.78;
+      padding: 0.05rem 0.35rem;
+      font-size: 1rem;
+      line-height: 1.2;
+      flex-shrink: 0;
+    }
+    .toast-close:hover:not(:disabled) {
+      background: rgba(255, 255, 255, 0.12);
+      opacity: 1;
+    }
+    @media (max-width: 640px) {
+      .wrap { padding: 1rem 0.85rem 5.5rem; }
+      h1 { font-size: 1.25rem; }
+      .card { padding: 0.95rem; }
+      .tabs { gap: 0.25rem; padding: 0.25rem; scrollbar-width: none; }
+      .tabs::-webkit-scrollbar { display: none; }
+      .tab-btn { padding: 0.46rem 0.45rem; font-size: 0.77rem; gap: 0.28rem; }
+      .ip-input { max-width: none; flex: 1 1 150px; }
+      .toast-stack { right: 0.75rem; left: 0.75rem; bottom: 0.75rem; width: auto; }
+    }
   </style>
 </head>
 <body>
@@ -277,11 +618,9 @@ _INDEX_HTML = r"""<!doctype html>
       <div class="row">
         <span id="health-pill" class="pill">Checking health…</span>
         <span id="inhibit-pill" class="pill hidden">Sleep Inhibit</span>
-        <button id="lock-btn" class="secondary hidden" type="button">Lock</button>
+        <button id="lock-btn" class="secondary sm hidden" type="button">Lock</button>
       </div>
     </header>
-
-    <div id="toast" class="banner"></div>
 
     <section id="auth-card" class="card hidden">
       <h2>Unlock with Worker Auth Token</h2>
@@ -290,128 +629,327 @@ _INDEX_HTML = r"""<!doctype html>
         <code>sessionStorage</code> and sent as an <code>Authorization: Bearer</code> header).
       </p>
       <form id="auth-form" class="row">
-        <input id="token-input" type="password" placeholder="Paste WORKER_AUTH_TOKEN…" autocomplete="off" required style="flex:1 1 280px;">
+        <input type="text" name="username" value="iphone-backup-worker" autocomplete="username" class="sr-only" tabindex="-1" aria-hidden="true">
+        <div class="pw-wrap" style="flex:1 1 260px;">
+          <input id="token-input" type="password" placeholder="Paste WORKER_AUTH_TOKEN…" autocomplete="current-password" required>
+          <button class="pw-toggle" type="button" data-toggle-pw="token-input">Show</button>
+        </div>
         <button type="submit">Unlock</button>
       </form>
     </section>
 
     <div id="app" class="hidden">
-      <section class="card">
-        <div class="row" style="justify-content:space-between;margin-bottom:0.5rem;">
-          <h2 style="margin:0;">Worker Status</h2>
-          <div class="row">
-            <button id="refresh-btn" class="secondary" type="button">Refresh</button>
-            <button id="cancel-btn" class="danger hidden" type="button">Cancel Active Job</button>
-          </div>
-        </div>
-        <div id="job-status" class="hint" style="margin:0;">Loading…</div>
-      </section>
+      <nav class="tabs" role="tablist" aria-label="Workspace navigation">
+        <button id="tab-btn-dashboard" class="tab-btn active" type="button" role="tab" data-tab="dashboard" aria-selected="true">
+          Dashboard
+        </button>
+        <button id="tab-btn-setup" class="tab-btn" type="button" role="tab" data-tab="setup" aria-selected="false">
+          Pair &amp; Setup
+          <span id="badge-setup" class="tab-dot hidden" title="Setup action needed"></span>
+        </button>
+        <button id="tab-btn-settings" class="tab-btn" type="button" role="tab" data-tab="settings" aria-selected="false">
+          Settings &amp; Snippets
+          <span id="badge-settings" class="tab-dot hidden" title="Restic passphrase not configured"></span>
+        </button>
+      </nav>
 
-      <section id="restic-card" class="card">
-        <div class="row" style="justify-content:space-between;">
-          <div>
-            <h2 style="margin:0;">Restic Repository Passphrase (One-Time Setup)</h2>
-            <p class="hint" style="margin:0.2rem 0 0;">
-              Encrypts local point-in-time snapshots under <code>/mnt/user/backups/iphone/&lt;device&gt;/restic-repo</code>.
-            </p>
+      <div id="tab-dashboard" role="tabpanel">
+        <section id="readiness-banner" class="card readiness-card hidden">
+          <div class="row-between">
+            <h2 style="margin:0;">Setup Checklist</h2>
+            <span id="readiness-summary" class="pill warn">Action needed</span>
           </div>
-          <span id="restic-pill" class="pill">Checking…</span>
-        </div>
-        <form id="restic-form" class="row" style="margin-top:0.85rem;">
-          <input id="restic-pw" type="password" placeholder="New restic passphrase" autocomplete="new-password" required style="flex:1 1 200px;">
-          <input id="restic-pw-confirm" type="password" placeholder="Confirm passphrase" autocomplete="new-password" required style="flex:1 1 200px;">
-          <button type="submit">Save Restic Password</button>
-        </form>
-      </section>
-
-      <div class="grid">
-        <section class="card">
-          <h2>Step 1 — Pair New Device over USB</h2>
-          <p class="hint">
-            Plug the iPhone/iPad into Unraid via USB, unlock it, and tap <strong>Trust This Computer</strong>.
-          </p>
-          <div class="row" style="margin-bottom:0.75rem;">
-            <button id="scan-usb-btn" class="secondary" type="button">Scan USB Devices</button>
-            <span id="usb-scan-status" class="hint" style="margin:0;"></span>
-          </div>
-          <div id="usb-list" class="row" style="margin-bottom:0.75rem;"></div>
-          <form id="pair-form">
-            <div class="field">
-              <label for="pair-name">Device Name (letters, numbers, dashes)</label>
-              <input id="pair-name" type="text" placeholder="willy-iphone" pattern="[A-Za-z0-9][A-Za-z0-9._-]{0,63}" required>
-            </div>
-            <div class="field">
-              <label for="pair-ip">Static LAN IP on Pikachu (optional now, recommended)</label>
-              <input id="pair-ip" type="text" placeholder="192.168.1.50">
-            </div>
-            <div class="field">
-              <label for="pair-udid">UDID (leave blank to auto-detect single USB device)</label>
-              <input id="pair-udid" type="text" class="mono" placeholder="Auto-detected on pair">
-            </div>
-            <button id="pair-submit" type="submit">Pair &amp; Enable Wi-Fi Sync</button>
-          </form>
+          <div id="readiness-list" class="readiness-list"></div>
         </section>
 
         <section class="card">
-          <h2>Step 2 — Enable Encrypted Backups</h2>
-          <p class="hint">
-            Saves <code>0600 /config/secrets/&lt;device&gt;.pass</code> and turns on iOS backup encryption over USB.
-            Keep a copy in your password manager.
-          </p>
-          <form id="enc-form">
-            <div class="field">
-              <label for="enc-device">Paired Device</label>
-              <select id="enc-device" required></select>
+          <div class="card-header">
+            <h2>Worker Status</h2>
+            <div class="row">
+              <button id="refresh-btn" class="secondary sm" type="button">Refresh</button>
+              <button id="cancel-btn" class="danger sm hidden" type="button">Cancel Active Job</button>
+              <span id="cancel-confirm-wrap" class="row hidden">
+                <button id="cancel-confirm-btn" class="danger-solid sm" type="button">Confirm Cancel?</button>
+                <button id="cancel-keep-btn" class="ghost sm" type="button">Keep Running</button>
+              </span>
             </div>
-            <div class="field">
-              <label for="enc-pw">iOS Backup Encryption Password</label>
-              <input id="enc-pw" type="password" autocomplete="new-password" placeholder="Choose or enter existing device backup password" required>
-            </div>
-            <div class="field">
-              <label for="enc-pw-confirm">Confirm Password</label>
-              <input id="enc-pw-confirm" type="password" autocomplete="new-password" placeholder="Confirm password" required>
-            </div>
-            <button id="enc-submit" type="submit">Save Password &amp; Enable Encryption</button>
-          </form>
+          </div>
+          <div id="job-status" class="hint" style="margin:0;">Loading…</div>
+
+          <details id="live-log-details" class="log-drawer">
+            <summary>
+              <span class="summary-title">
+                <span class="summary-caret">&#9656;</span>
+                Live Output Log
+                <span id="live-log-count" class="pill hidden">0</span>
+              </span>
+              <button id="copy-log-btn" class="secondary sm" type="button">Copy Log</button>
+            </summary>
+            <pre id="live-log-pre" class="log-view mono">No job output yet.</pre>
+          </details>
         </section>
+
+        <section class="card">
+          <div class="card-header">
+            <h2>Configured Devices &amp; Backups</h2>
+            <button id="goto-pair-btn" class="secondary sm" type="button">+ Pair New Device</button>
+          </div>
+          <div id="devices-list"><p class="hint" style="margin:0;">Loading devices…</p></div>
+        </section>
+
+        <details id="history-details" class="card">
+          <summary>
+            <span class="summary-title">
+              <span class="summary-caret">&#9656;</span>
+              Recent Jobs
+              <span id="history-count" class="pill">0</span>
+            </span>
+            <span class="hint" style="margin:0;">Last 20 persisted runs</span>
+          </summary>
+          <div id="history-body" class="history-table-wrap">
+            <p class="hint" style="margin:0;">No completed jobs recorded yet.</p>
+          </div>
+        </details>
       </div>
 
-      <section class="card">
-        <h2>Step 3 — Configured Devices &amp; Backups</h2>
-        <div id="devices-list"><p class="hint">No devices paired yet.</p></div>
-      </section>
+      <div id="tab-setup" class="hidden" role="tabpanel">
+        <div class="grid">
+          <section class="card">
+            <h2>Step 1 — Pair New Device over USB</h2>
+            <div class="callout info">
+              <strong>Before clicking Pair:</strong>
+              <ol class="preflight-steps">
+                <li>Unlock the iPhone/iPad to the <strong>Home Screen</strong> and keep it awake.</li>
+                <li>Click <strong>Pair &amp; Enable Wi-Fi Sync</strong> (waits up to 45s if locked).</li>
+                <li>Tap <strong>Trust This Computer</strong> and enter your device passcode.</li>
+              </ol>
+            </div>
+            <div class="row" style="margin-bottom:0.65rem;">
+              <button id="scan-usb-btn" class="secondary sm" type="button">Scan USB Devices</button>
+              <span id="usb-scan-status" class="hint" style="margin:0;"></span>
+            </div>
+            <div id="usb-list" class="row" style="margin-bottom:0.75rem;"></div>
+            <div id="pair-error-box" class="callout err hidden"></div>
+            <form id="pair-form">
+              <div class="field">
+                <label for="pair-name">Device Name (letters, numbers, dashes)</label>
+                <input id="pair-name" type="text" placeholder="willy-iphone" pattern="[A-Za-z0-9][A-Za-z0-9._-]{0,63}" required>
+              </div>
+              <div class="field">
+                <label for="pair-ip">Static LAN IP on Pikachu (optional now, recommended)</label>
+                <input id="pair-ip" type="text" placeholder="192.168.1.50">
+              </div>
+              <div class="field">
+                <label for="pair-udid">UDID (leave blank to auto-detect single USB device)</label>
+                <input id="pair-udid" type="text" class="mono" placeholder="Auto-detected on pair">
+              </div>
+              <button id="pair-submit" type="submit">Pair &amp; Enable Wi-Fi Sync</button>
+            </form>
+          </section>
 
-      <section class="card">
-        <h2>Homelab Config Snippets (Copy-Paste)</h2>
-        <p class="hint">Use these after pairing to register your devices on <code>kir-pi-primary</code>, <code>kir-pi-secondary</code>, and <code>kir-router</code>.</p>
-        <h3>Pi Coordinator (<code>sudo rpi-set-iphone-backup</code>)</h3>
-        <pre id="snippet-pis" class="mono"># Pair a device with a static IP above to generate DEVICES=...</pre>
-        <h3 style="margin-top:0.9rem;">OpenWrt Static Leases (<code>openwrt/hosts/kir-router/dhcp.nix</code>)</h3>
-        <pre id="snippet-dhcp" class="mono"># Pair a device with a static IP above to generate dhcp.nix snippets</pre>
-      </section>
+          <section class="card">
+            <h2>Step 2 — Enable Encrypted Backups</h2>
+            <p class="hint">
+              Saves <code>0600 /config/secrets/&lt;device&gt;.pass</code> and turns on iOS backup encryption over USB.
+              Keep a copy in your password manager.
+            </p>
+            <form id="enc-form">
+              <input type="text" name="username" value="ios-backup-encryption" autocomplete="username" class="sr-only" tabindex="-1" aria-hidden="true">
+              <div class="field">
+                <label for="enc-device">Paired Device</label>
+                <select id="enc-device" required></select>
+              </div>
+              <div class="field">
+                <label for="enc-pw">iOS Backup Encryption Password</label>
+                <div class="pw-wrap">
+                  <input id="enc-pw" type="password" autocomplete="new-password" placeholder="Choose or enter existing backup password" required>
+                  <button class="pw-toggle" type="button" data-toggle-pw="enc-pw">Show</button>
+                </div>
+              </div>
+              <div class="field">
+                <label for="enc-pw-confirm">Confirm Password</label>
+                <div class="pw-wrap">
+                  <input id="enc-pw-confirm" type="password" autocomplete="new-password" placeholder="Confirm password" required>
+                  <button class="pw-toggle" type="button" data-toggle-pw="enc-pw-confirm">Show</button>
+                </div>
+              </div>
+              <div id="enc-pw-match" class="hidden"></div>
+              <label id="enc-overwrite-wrap" class="checkbox-row hidden">
+                <input id="enc-overwrite" type="checkbox">
+                <span>Overwrite existing saved backup password</span>
+              </label>
+              <button id="enc-submit" type="submit">Save Password &amp; Enable Encryption</button>
+            </form>
+          </section>
+        </div>
+      </div>
+
+      <div id="tab-settings" class="hidden" role="tabpanel">
+        <section class="card">
+          <div class="card-header">
+            <h2>Manage Devices</h2>
+            <button id="settings-goto-pair-btn" class="secondary sm" type="button">+ Pair New Device</button>
+          </div>
+          <p class="hint">
+            Assign each device's static LAN IP (updates the snippets below live) or remove a device from <code>devices.json</code> without deleting backup files on disk.
+          </p>
+          <div id="manage-devices-list"><p class="hint" style="margin:0;">No devices paired yet.</p></div>
+        </section>
+
+        <section id="restic-card" class="card">
+          <div class="card-header">
+            <div>
+              <h2>Restic Repository Passphrase</h2>
+              <p class="hint" style="margin:0.15rem 0 0;">
+                Encrypts local point-in-time snapshots under <code>/mnt/user/backups/iphone/&lt;device&gt;/restic-repo</code>.
+              </p>
+            </div>
+            <div class="row">
+              <span id="restic-pill" class="pill">Checking…</span>
+              <button id="restic-replace-btn" class="secondary sm hidden" type="button">Replace Passphrase</button>
+            </div>
+          </div>
+          <div id="restic-caution" class="callout warn hidden">
+            Replacing <code>/config/secrets/restic.pass</code> does <strong>not</strong> re-key existing Restic repositories.
+            Only replace it if correcting a wrong saved passphrase or initializing fresh repositories.
+          </div>
+          <form id="restic-form">
+            <input type="text" name="username" value="restic-repository" autocomplete="username" class="sr-only" tabindex="-1" aria-hidden="true">
+            <div class="row" style="align-items:flex-end;">
+              <div class="field" style="margin-bottom:0.5rem;">
+                <label for="restic-pw">Restic Passphrase</label>
+                <div class="pw-wrap">
+                  <input id="restic-pw" type="password" placeholder="New restic passphrase" autocomplete="new-password" required>
+                  <button class="pw-toggle" type="button" data-toggle-pw="restic-pw">Show</button>
+                </div>
+              </div>
+              <div class="field" style="margin-bottom:0.5rem;">
+                <label for="restic-pw-confirm">Confirm Passphrase</label>
+                <div class="pw-wrap">
+                  <input id="restic-pw-confirm" type="password" placeholder="Confirm passphrase" autocomplete="new-password" required>
+                  <button class="pw-toggle" type="button" data-toggle-pw="restic-pw-confirm">Show</button>
+                </div>
+              </div>
+              <button id="restic-submit" type="submit" style="margin-bottom:0.5rem;">Save Restic Password</button>
+            </div>
+            <div id="restic-pw-match" class="hidden" style="margin-top:0.2rem;"></div>
+          </form>
+        </section>
+
+        <section class="card">
+          <h2>Homelab Config Snippets (Copy-Paste)</h2>
+          <p class="hint">
+            Use these after assigning static IPs above to register your devices on <code>kir-pi-primary</code>, <code>kir-pi-secondary</code>, and <code>kir-router</code>.
+          </p>
+          <div class="code-head">
+            <h3>Pi Coordinator (<code>sudo rpi-set-iphone-backup</code>)</h3>
+            <button id="copy-pis-btn" class="secondary sm" type="button">Copy</button>
+          </div>
+          <pre id="snippet-pis" class="mono"># Pair a device with a static IP above to generate DEVICES=...</pre>
+          <div class="code-head">
+            <h3>OpenWrt Static Leases (<code>openwrt/hosts/kir-router/dhcp.nix</code>)</h3>
+            <button id="copy-dhcp-btn" class="secondary sm" type="button">Copy</button>
+          </div>
+          <pre id="snippet-dhcp" class="mono"># Pair a device with a static IP above to generate dhcp.nix snippets</pre>
+        </section>
+      </div>
     </div>
   </div>
+
+  <div id="toast-stack" class="toast-stack" role="status" aria-live="polite"></div>
 
   <script>
     (function () {
       const TOKEN_KEY = "iphone_backup_worker_token";
+      const BASE_TITLE = "iPhone Backup Worker";
+      const VALID_TABS = ["dashboard", "setup", "settings"];
+
       let token = sessionStorage.getItem(TOKEN_KEY) || "";
       let authRequired = true;
+      let currentTab = "dashboard";
+      let initialTabPicked = false;
       let pollTimer = null;
+      let logTimer = null;
+      let elapsedTimer = null;
+      let cancelConfirmTimer = null;
       let lastDevicesData = null;
+      let lastStatusData = null;
+      let lastHistoryJobs = [];
       let lastBusy = null;
       let devicesInFlight = false;
+      let historyInFlight = false;
+      let logInFlight = false;
+      let activeJobStartMs = null;
+      let activeJobBaseSec = 0;
+      let activeJobBaseAtMs = 0;
+      let replaceResticOpen = false;
+      let selectedUsbUdid = "";
+      let lastScannedAt = 0;
+      const dirtyIps = {};
+      const confirmRemoveTimers = {};
+      const confirmRemoveActive = {};
 
       const $ = (id) => document.getElementById(id);
 
-      function showToast(msg, kind = "info") {
-        const el = $("toast");
-        el.textContent = msg;
-        el.className = "banner show " + kind;
+      function escapeHtml(s) {
+        return String(s == null ? "" : s)
+          .replace(/&/g, "&amp;").replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;").replace(/"/g, "&quot;");
       }
 
-      function clearToast() {
-        $("toast").className = "banner";
+      function showToast(msg, kind = "info") {
+        const stack = $("toast-stack");
+        const item = document.createElement("div");
+        item.className = "toast-item " + kind;
+        const text = document.createElement("span");
+        text.textContent = msg;
+        const closeBtn = document.createElement("button");
+        closeBtn.type = "button";
+        closeBtn.className = "toast-close";
+        closeBtn.setAttribute("aria-label", "Dismiss notification");
+        closeBtn.textContent = "\u00d7";
+        const remove = () => {
+          if (item.parentNode) item.parentNode.removeChild(item);
+        };
+        closeBtn.onclick = remove;
+        item.appendChild(text);
+        item.appendChild(closeBtn);
+        stack.appendChild(item);
+        while (stack.children.length > 4) {
+          stack.removeChild(stack.firstChild);
+        }
+        if (kind !== "err") {
+          setTimeout(remove, 6000);
+        }
+      }
+
+      function copyText(text, btn, doneLabel) {
+        const markCopied = () => {
+          if (!btn) return;
+          const prev = btn.dataset.origLabel || btn.textContent;
+          btn.dataset.origLabel = prev;
+          btn.textContent = doneLabel || "Copied \u2713";
+          setTimeout(() => { btn.textContent = prev; }, 1600);
+        };
+        const fallback = () => {
+          const ta = document.createElement("textarea");
+          ta.value = text;
+          ta.setAttribute("readonly", "readonly");
+          ta.style.position = "fixed";
+          ta.style.opacity = "0";
+          document.body.appendChild(ta);
+          ta.select();
+          let ok = false;
+          try { ok = document.execCommand("copy"); } catch (_) {}
+          document.body.removeChild(ta);
+          if (ok) markCopied();
+          else showToast("Could not copy automatically. Please select and copy manually.", "err");
+        };
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+          navigator.clipboard.writeText(text).then(markCopied).catch(fallback);
+        } else {
+          fallback();
+        }
       }
 
       function fmtBytes(n) {
@@ -433,14 +971,87 @@ _INDEX_HTML = r"""<!doctype html>
         return rem + "s";
       }
 
+      function fmtLocalTime(iso) {
+        if (!iso) return "";
+        const ms = Date.parse(iso);
+        if (Number.isNaN(ms)) return iso;
+        try {
+          return new Date(ms).toLocaleString(undefined, {
+            month: "short",
+            day: "numeric",
+            hour: "numeric",
+            minute: "2-digit",
+          });
+        } catch (_) {
+          return iso;
+        }
+      }
+
+      function fmtRelativeTime(iso) {
+        if (!iso) return "";
+        const ms = Date.parse(iso);
+        if (Number.isNaN(ms)) return iso;
+        const diffSec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
+        if (diffSec < 60) return "just now";
+        if (diffSec < 3600) return Math.floor(diffSec / 60) + "m ago";
+        if (diffSec < 86400) return Math.floor(diffSec / 3600) + "h ago";
+        return Math.floor(diffSec / 86400) + "d ago";
+      }
+
+      function slugifyDeviceName(raw) {
+        const cleaned = String(raw || "")
+          .toLowerCase()
+          .replace(/[\u2018\u2019']/g, "")
+          .replace(/[^a-z0-9._-]+/g, "-")
+          .replace(/^[^a-z0-9]+/, "")
+          .replace(/-+$/g, "")
+          .slice(0, 64);
+        return cleaned;
+      }
+
+      function getHashTab() {
+        const h = (location.hash || "").replace(/^#/, "").trim().toLowerCase();
+        return VALID_TABS.indexOf(h) >= 0 ? h : null;
+      }
+
+      function switchTab(tab, opts) {
+        const options = opts || {};
+        const target = VALID_TABS.indexOf(tab) >= 0 ? tab : "dashboard";
+        currentTab = target;
+        for (const name of VALID_TABS) {
+          const panel = $("tab-" + name);
+          const btn = $("tab-btn-" + name);
+          const active = name === target;
+          panel.classList.toggle("hidden", !active);
+          btn.classList.toggle("active", active);
+          btn.setAttribute("aria-selected", active ? "true" : "false");
+        }
+        if (options.updateHash !== false) {
+          const desired = "#" + target;
+          if (location.hash !== desired) {
+            try { history.replaceState(null, "", desired); } catch (_) { location.hash = desired; }
+          }
+        }
+        if (target === "setup" && !lastBusy && (!authRequired || token)) {
+          if (Date.now() - lastScannedAt > 15000) {
+            scanUsbDevices(true);
+          }
+        }
+        if (options.focusId) {
+          setTimeout(() => {
+            const el = $(options.focusId);
+            if (el) {
+              el.scrollIntoView({ behavior: "smooth", block: "center" });
+              if (typeof el.focus === "function") el.focus();
+            }
+          }, 40);
+        }
+      }
+
       async function api(method, path, body) {
         const headers = {};
         if (token) headers["Authorization"] = "Bearer " + token;
-        const opts = {
-          method,
-          headers,
-          cache: "no-store",
-        };
+        const opts = { method, headers, cache: "no-store" };
         if (body !== undefined) {
           opts.headers["Content-Type"] = "application/json";
           opts.body = JSON.stringify(body);
@@ -458,11 +1069,79 @@ _INDEX_HTML = r"""<!doctype html>
         return data;
       }
 
+      function stopElapsedTimer() {
+        if (elapsedTimer) { clearInterval(elapsedTimer); elapsedTimer = null; }
+        activeJobStartMs = null;
+      }
+
+      function startElapsedTimer(baseSec, startedAtIso) {
+        activeJobBaseSec = Math.max(0, Math.floor(baseSec || 0));
+        activeJobBaseAtMs = Date.now();
+        activeJobStartMs = Date.parse(startedAtIso || "") || activeJobBaseAtMs;
+        if (elapsedTimer) return;
+        elapsedTimer = setInterval(() => {
+          const el = $("elapsed-clock");
+          if (!el || activeJobStartMs === null) { stopElapsedTimer(); return; }
+          const delta = Math.max(0, Math.floor((Date.now() - activeJobBaseAtMs) / 1000));
+          el.textContent = fmtDuration(activeJobBaseSec + delta);
+        }, 1000);
+      }
+
+      function resetCancelConfirm() {
+        if (cancelConfirmTimer) { clearTimeout(cancelConfirmTimer); cancelConfirmTimer = null; }
+        $("cancel-confirm-wrap").classList.add("hidden");
+        if (lastStatusData && lastStatusData.busy && lastStatusData.current_job) {
+          $("cancel-btn").classList.remove("hidden");
+        } else {
+          $("cancel-btn").classList.add("hidden");
+        }
+      }
+
+      function stopLogPolling() {
+        if (logTimer) { clearTimeout(logTimer); logTimer = null; }
+      }
+
+      async function fetchJobLog() {
+        if ((authRequired && !token) || logInFlight) return;
+        logInFlight = true;
+        try {
+          const data = await api("GET", "/api/job-log");
+          const lines = Array.isArray(data.lines) ? data.lines : [];
+          $("live-log-count").textContent = String(lines.length);
+          $("live-log-count").classList.remove("hidden");
+          const pre = $("live-log-pre");
+          const nearBottom = (pre.scrollHeight - pre.scrollTop - pre.clientHeight) < 36;
+          if (!lines.length) {
+            pre.textContent = "No job output yet.";
+          } else {
+            pre.textContent = lines.map((entry) => {
+              const t = fmtLocalTime(entry.ts);
+              const st = entry.stage ? ("[" + entry.stage + "] ") : "";
+              return (t ? t + " " : "") + st + (entry.line || "");
+            }).join("\n");
+            if (nearBottom) pre.scrollTop = pre.scrollHeight;
+          }
+        } catch (_) {
+        } finally {
+          logInFlight = false;
+          stopLogPolling();
+          if ($("live-log-details").open && (!authRequired || token)) {
+            logTimer = setTimeout(fetchJobLog, lastBusy ? 2000 : 8000);
+          }
+        }
+      }
+
       function lockUI(msg) {
         authRequired = true;
         token = "";
         lastDevicesData = null;
+        lastStatusData = null;
+        lastHistoryJobs = [];
         lastBusy = null;
+        stopElapsedTimer();
+        stopLogPolling();
+        resetCancelConfirm();
+        document.title = BASE_TITLE;
         sessionStorage.removeItem(TOKEN_KEY);
         if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
         $("app").classList.add("hidden");
@@ -486,6 +1165,7 @@ _INDEX_HTML = r"""<!doctype html>
       }
 
       function renderStatus(st) {
+        lastStatusData = st;
         const inhibit = $("inhibit-pill");
         inhibit.classList.remove("hidden");
         if (st.inhibit_active) {
@@ -496,14 +1176,17 @@ _INDEX_HTML = r"""<!doctype html>
           inhibit.className = "pill";
         }
 
-        const cancelBtn = $("cancel-btn");
         const box = $("job-status");
         if (st.busy && st.current_job) {
-          cancelBtn.classList.remove("hidden");
           const j = st.current_job;
+          if ($("cancel-confirm-wrap").classList.contains("hidden")) {
+            $("cancel-btn").classList.remove("hidden");
+          }
           const elapsed = (typeof j.duration_seconds === "number" && j.duration_seconds > 0)
             ? j.duration_seconds
             : Math.max(0, Math.floor((Date.now() - Date.parse(j.started_at || "")) / 1000) || 0);
+          startElapsedTimer(elapsed, j.started_at);
+
           const stageOrder = j.stage === "tunnel"
             ? ["tunnel", "backup", "export", "restic", "cleanup"]
             : ["backup", "export", "restic", "cleanup"];
@@ -523,63 +1206,370 @@ _INDEX_HTML = r"""<!doctype html>
           }).join("");
           const hasPct = typeof j.progress_percent === "number" && !Number.isNaN(j.progress_percent);
           const pct = hasPct ? Math.max(0, Math.min(100, j.progress_percent)) : null;
-          const pctLabel = hasPct ? pct.toFixed(pct % 1 === 0 ? 0 : 1) + "%" : "Working…";
+          const pctLabel = hasPct ? pct.toFixed(pct % 1 === 0 ? 0 : 1) + "%" : "Working\u2026";
           const detailText = j.progress_detail || ("Stage: " + (j.stage || "running"));
           const fillHtml = hasPct
             ? '<div class="progress-fill" style="width:' + pct + '%"></div>'
             : '<div class="progress-fill indeterminate"></div>';
+          document.title = (hasPct ? pctLabel : "Working\u2026") + " \u00b7 " + BASE_TITLE;
           box.innerHTML =
             '<div><span class="pill info">Running</span> ' +
-            '<strong>' + escapeHtml(j.device) + '</strong> — elapsed <code>' +
+            '<strong>' + escapeHtml(j.device) + '</strong> \u2014 elapsed <code id="elapsed-clock">' +
             escapeHtml(fmtDuration(elapsed)) + '</code></div>' +
             '<div class="job-progress">' +
             '<div class="stage-steps">' + stepsHtml + '</div>' +
             '<div class="progress-meta"><span>' + escapeHtml(detailText) + '</span>' +
             '<span class="mono">' + escapeHtml(pctLabel) + '</span></div>' +
             '<div class="progress-track">' + fillHtml + '</div>' +
-            '<div class="hint" style="margin:0.35rem 0 0;">Started ' +
-            escapeHtml(j.started_at || "") + '</div></div>';
+            '<div class="hint" style="margin:0.35rem 0 0;" title="' + escapeHtml(j.started_at || "") + '">Started ' +
+            escapeHtml(fmtLocalTime(j.started_at)) + '</div></div>';
         } else if (st.busy) {
-          cancelBtn.classList.add("hidden");
+          stopElapsedTimer();
+          resetCancelConfirm();
+          document.title = "Busy \u00b7 " + BASE_TITLE;
           box.innerHTML =
-            '<div><span class="pill info">Busy</span> Onboarding action in progress…</div>' +
+            '<div><span class="pill info">Busy</span> Onboarding action in progress\u2026</div>' +
             '<div class="job-progress"><div class="progress-track">' +
             '<div class="progress-fill indeterminate"></div></div></div>';
         } else {
-          cancelBtn.classList.add("hidden");
+          stopElapsedTimer();
+          resetCancelConfirm();
+          document.title = BASE_TITLE;
           if (st.last_job) {
             const j = st.last_job;
             const cls = j.status === "succeeded" ? "ok" : (j.status === "cancelled" ? "warn" : "err");
             const extra = j.status === "succeeded"
-              ? fmtBytes(j.backup_bytes) + " in " + j.duration_seconds + "s"
+              ? fmtBytes(j.backup_bytes) + " in " + fmtDuration(j.duration_seconds)
               : (j.error_code || "error") + (j.error_message ? ": " + j.error_message : "");
             box.innerHTML =
               '<span class="pill">Idle</span> Last job: <span class="pill ' + cls + '">' +
               escapeHtml(j.status) + '</span> <strong>' + escapeHtml(j.device) +
-              '</strong> — ' + escapeHtml(extra) + ' (finished ' + escapeHtml(j.finished_at || "") + ')';
+              '</strong> \u2014 ' + escapeHtml(extra) + ' <span title="' +
+              escapeHtml(j.finished_at || "") + '">(finished ' +
+              escapeHtml(fmtLocalTime(j.finished_at)) + ')</span>';
           } else {
             box.innerHTML = '<span class="pill ok">Idle</span> Ready for onboarding or backups.';
           }
         }
       }
 
-      function escapeHtml(s) {
-        return String(s == null ? "" : s)
-          .replace(/&/g, "&amp;").replace(/</g, "&lt;")
-          .replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+      function renderHistory(jobs) {
+        lastHistoryJobs = Array.isArray(jobs) ? jobs : [];
+        $("history-count").textContent = String(lastHistoryJobs.length);
+        const body = $("history-body");
+        if (!lastHistoryJobs.length) {
+          body.innerHTML = '<p class="hint" style="margin:0;">No completed jobs recorded yet.</p>';
+          return;
+        }
+        const rowsHtml = lastHistoryJobs.map((j) => {
+          const cls = j.status === "succeeded" ? "ok" : (j.status === "cancelled" ? "warn" : "err");
+          const sizeTxt = j.backup_bytes ? fmtBytes(j.backup_bytes) : "\u2014";
+          const detail = j.error_message || j.error_code || "";
+          return (
+            "<tr>" +
+            '<td title="' + escapeHtml(j.finished_at || j.started_at || "") + '">' + escapeHtml(fmtLocalTime(j.finished_at || j.started_at)) + "</td>" +
+            "<td><strong>" + escapeHtml(j.device || "") + "</strong></td>" +
+            '<td><span class="pill ' + cls + '">' + escapeHtml(j.status || "") + "</span></td>" +
+            '<td class="mono">' + escapeHtml(sizeTxt) + "</td>" +
+            '<td class="mono">' + escapeHtml(fmtDuration(j.duration_seconds)) + "</td>" +
+            '<td class="err-col">' + escapeHtml(detail) + "</td>" +
+            "</tr>"
+          );
+        }).join("");
+        body.innerHTML =
+          '<table class="history-table"><thead><tr>' +
+          "<th>Finished</th><th>Device</th><th>Status</th><th>Size</th><th>Duration</th><th>Note</th>" +
+          "</tr></thead><tbody>" + rowsHtml + "</tbody></table>";
       }
 
-      function renderDevices(data, busy) {
+      function updateEncOverwriteVisibility() {
+        const name = $("enc-device").value;
+        const devs = (lastDevicesData && lastDevicesData.devices) ? lastDevicesData.devices : [];
+        const match = devs.find((d) => d.name === name);
+        const hasPass = Boolean(match && match.has_backup_password);
+        $("enc-overwrite-wrap").classList.toggle("hidden", !hasPass);
+        if (!hasPass) $("enc-overwrite").checked = false;
+      }
+
+      function updatePasswordMatchHint(pwId, cfId, hintId) {
+        const pw = $(pwId).value;
+        const cf = $(cfId).value;
+        const el = $(hintId);
+        if (!pw && !cf) {
+          el.className = "hidden";
+          el.textContent = "";
+          return;
+        }
+        if (!cf) {
+          el.className = "hidden";
+          return;
+        }
+        if (pw === cf) {
+          el.className = "match-ok";
+          el.textContent = "Passwords match \u2713";
+        } else {
+          el.className = "match-err";
+          el.textContent = "Passwords do not match yet";
+        }
+      }
+
+      function renderResticCard(configured) {
         const rp = $("restic-pill");
-        if (data.restic_password_configured) {
+        const form = $("restic-form");
+        const replaceBtn = $("restic-replace-btn");
+        const caution = $("restic-caution");
+        if (configured) {
           rp.textContent = "Configured";
           rp.className = "pill ok";
-          $("restic-form").classList.add("hidden");
+          replaceBtn.classList.remove("hidden");
+          replaceBtn.textContent = replaceResticOpen ? "Cancel Replace" : "Replace Passphrase";
+          form.classList.toggle("hidden", !replaceResticOpen);
+          caution.classList.toggle("hidden", !replaceResticOpen);
+          $("restic-submit").textContent = "Replace Restic Password";
         } else {
           rp.textContent = "Not Set";
           rp.className = "pill warn";
-          $("restic-form").classList.remove("hidden");
+          replaceBtn.classList.add("hidden");
+          replaceResticOpen = false;
+          form.classList.remove("hidden");
+          caution.classList.add("hidden");
+          $("restic-submit").textContent = "Save Restic Password";
         }
+      }
+
+      function renderReadiness(data) {
+        const devs = data.devices || [];
+        const hasRestic = Boolean(data.restic_password_configured);
+        const hasDevices = devs.length > 0;
+        const unencrypted = devs.filter((d) => !d.has_backup_password);
+
+        $("badge-settings").classList.toggle("hidden", hasRestic);
+        $("badge-setup").classList.toggle("hidden", hasDevices && unencrypted.length === 0);
+
+        const missingCount = (hasRestic ? 0 : 1) + (hasDevices ? 0 : 1) + unencrypted.length;
+        const banner = $("readiness-banner");
+        if (missingCount === 0) {
+          banner.classList.add("hidden");
+          return;
+        }
+        banner.classList.remove("hidden");
+        $("readiness-summary").textContent = missingCount + " step" + (missingCount === 1 ? "" : "s") + " left";
+
+        const list = $("readiness-list");
+        list.innerHTML = "";
+
+        const addItem = (ok, label, btnText, onClick) => {
+          const row = document.createElement("div");
+          row.className = "readiness-item";
+          const left = document.createElement("span");
+          const pill = document.createElement("span");
+          pill.className = "pill " + (ok ? "ok" : "warn");
+          pill.textContent = ok ? "Done" : "Todo";
+          left.appendChild(pill);
+          const txt = document.createElement("span");
+          txt.style.marginLeft = "0.55rem";
+          txt.textContent = label;
+          left.appendChild(txt);
+          row.appendChild(left);
+          if (!ok && btnText && onClick) {
+            const btn = document.createElement("button");
+            btn.type = "button";
+            btn.className = "sm";
+            btn.textContent = btnText;
+            btn.onclick = onClick;
+            row.appendChild(btn);
+          }
+          list.appendChild(row);
+        };
+
+        addItem(hasDevices, "Pair an iPhone or iPad over USB", "Pair Device \u2192", () => {
+          switchTab("setup", { focusId: "pair-name" });
+        });
+        if (hasDevices && unencrypted.length > 0) {
+          for (const d of unencrypted) {
+            addItem(false, "Enable backup encryption for " + d.name, "Enable Encryption \u2192", () => {
+              $("enc-device").value = d.name;
+              updateEncOverwriteVisibility();
+              switchTab("setup", { focusId: "enc-pw" });
+            });
+          }
+        } else if (hasDevices) {
+          addItem(true, "All paired devices have encryption passwords saved", null, null);
+        }
+        addItem(hasRestic, "Set one-time Restic repository passphrase", "Set Passphrase \u2192", () => {
+          switchTab("settings", { focusId: "restic-pw" });
+        });
+      }
+
+      function renderManageDevices(data, busy) {
+        const list = $("manage-devices-list");
+        const devs = data.devices || [];
+        if (!devs.length) {
+          list.innerHTML = '<p class="hint" style="margin:0;">No devices paired yet. Use the Pair &amp; Setup tab to add one.</p>';
+          return;
+        }
+        const activeEl = document.activeElement;
+        const focusedDevice = (activeEl && activeEl.dataset && activeEl.dataset.ipDevice) || null;
+        const selStart = focusedDevice && typeof activeEl.selectionStart === "number" ? activeEl.selectionStart : null;
+        const selEnd = focusedDevice && typeof activeEl.selectionEnd === "number" ? activeEl.selectionEnd : null;
+
+        list.innerHTML = "";
+        for (const d of devs) {
+          const card = document.createElement("div");
+          card.className = "device-card";
+          card.id = "manage-dev-" + d.name;
+          const serverIp = d.ip || "";
+          const currentVal = Object.prototype.hasOwnProperty.call(dirtyIps, d.name) ? dirtyIps[d.name] : serverIp;
+          const isDirty = currentVal !== serverIp;
+          const confirming = Boolean(confirmRemoveActive[d.name]);
+
+          const top = document.createElement("div");
+          top.className = "row-between";
+          top.style.marginBottom = "0.55rem";
+          const titleWrap = document.createElement("div");
+          titleWrap.className = "row";
+          const strong = document.createElement("strong");
+          strong.textContent = d.name;
+          const udidSpan = document.createElement("span");
+          udidSpan.className = "mono";
+          udidSpan.style.color = "var(--muted)";
+          udidSpan.textContent = d.udid;
+          titleWrap.appendChild(strong);
+          titleWrap.appendChild(udidSpan);
+          top.appendChild(titleWrap);
+
+          if (isDirty) {
+            const unsaved = document.createElement("span");
+            unsaved.className = "pill warn";
+            unsaved.textContent = "Unsaved";
+            top.appendChild(unsaved);
+          }
+          card.appendChild(top);
+
+          const actions = document.createElement("div");
+          actions.className = "row-between";
+
+          const ipGroup = document.createElement("div");
+          ipGroup.className = "row";
+          ipGroup.style.flex = "1 1 260px";
+          const ipInput = document.createElement("input");
+          ipInput.type = "text";
+          ipInput.className = "ip-input";
+          ipInput.dataset.ipDevice = d.name;
+          ipInput.value = currentVal;
+          ipInput.placeholder = "Static IP (e.g. 192.168.1.50)";
+          const saveIpBtn = document.createElement("button");
+          saveIpBtn.type = "button";
+          saveIpBtn.className = "secondary sm";
+          saveIpBtn.textContent = "Save IP";
+
+          const doSaveIp = async () => {
+            const newIp = ipInput.value.trim();
+            saveIpBtn.disabled = true;
+            try {
+              await api("POST", "/api/devices/update-ip", { name: d.name, ip: newIp });
+              delete dirtyIps[d.name];
+              showToast("Updated IP for " + d.name + (newIp ? " (" + newIp + ")" : ""), "ok");
+              await refreshDevices();
+            } catch (e) {
+              showToast(e.message, "err");
+            } finally {
+              saveIpBtn.disabled = false;
+            }
+          };
+
+          ipInput.addEventListener("input", () => {
+            if (ipInput.value === serverIp) delete dirtyIps[d.name];
+            else dirtyIps[d.name] = ipInput.value;
+            let badge = top.querySelector(".unsaved-pill");
+            const nowDirty = Object.prototype.hasOwnProperty.call(dirtyIps, d.name);
+            if (nowDirty && !badge) {
+              badge = document.createElement("span");
+              badge.className = "pill warn unsaved-pill";
+              badge.textContent = "Unsaved";
+              top.appendChild(badge);
+            } else if (!nowDirty && badge) {
+              badge.remove();
+            }
+          });
+          ipInput.addEventListener("keydown", (ev) => {
+            if (ev.key === "Enter") {
+              ev.preventDefault();
+              doSaveIp();
+            }
+          });
+          saveIpBtn.onclick = doSaveIp;
+
+          ipGroup.appendChild(ipInput);
+          ipGroup.appendChild(saveIpBtn);
+          actions.appendChild(ipGroup);
+
+          const remGroup = document.createElement("div");
+          remGroup.className = "row";
+          if (confirming) {
+            const confirmBtn = document.createElement("button");
+            confirmBtn.type = "button";
+            confirmBtn.className = "danger-solid sm";
+            confirmBtn.disabled = busy;
+            confirmBtn.textContent = "Confirm Remove?";
+            confirmBtn.onclick = async () => {
+              if (confirmRemoveTimers[d.name]) clearTimeout(confirmRemoveTimers[d.name]);
+              delete confirmRemoveActive[d.name];
+              delete dirtyIps[d.name];
+              try {
+                await api("DELETE", "/api/devices/" + encodeURIComponent(d.name));
+                showToast("Removed " + d.name + " from devices.json (files on disk kept).", "ok");
+                await refreshDevices();
+              } catch (e) {
+                showToast(e.message, "err");
+              }
+            };
+            const keepBtn = document.createElement("button");
+            keepBtn.type = "button";
+            keepBtn.className = "ghost sm";
+            keepBtn.textContent = "Cancel";
+            keepBtn.onclick = () => {
+              if (confirmRemoveTimers[d.name]) clearTimeout(confirmRemoveTimers[d.name]);
+              delete confirmRemoveActive[d.name];
+              renderManageDevices(lastDevicesData, Boolean(lastBusy));
+            };
+            remGroup.appendChild(confirmBtn);
+            remGroup.appendChild(keepBtn);
+          } else {
+            const delBtn = document.createElement("button");
+            delBtn.type = "button";
+            delBtn.className = "danger sm";
+            delBtn.disabled = busy;
+            delBtn.title = busy ? "Wait for the active job to finish before removing a device" : "Remove device from registry (keeps backup files on disk)";
+            delBtn.textContent = "Remove";
+            delBtn.onclick = () => {
+              confirmRemoveActive[d.name] = true;
+              if (confirmRemoveTimers[d.name]) clearTimeout(confirmRemoveTimers[d.name]);
+              confirmRemoveTimers[d.name] = setTimeout(() => {
+                delete confirmRemoveActive[d.name];
+                if (lastDevicesData) renderManageDevices(lastDevicesData, Boolean(lastBusy));
+              }, 5000);
+              renderManageDevices(lastDevicesData, Boolean(lastBusy));
+            };
+            remGroup.appendChild(delBtn);
+          }
+          actions.appendChild(remGroup);
+          card.appendChild(actions);
+          list.appendChild(card);
+
+          if (focusedDevice === d.name) {
+            ipInput.focus();
+            if (selStart !== null && selEnd !== null) {
+              try { ipInput.setSelectionRange(selStart, selEnd); } catch (_) {}
+            }
+          }
+        }
+      }
+
+      function renderDevices(data, busy) {
+        lastDevicesData = data;
+        renderResticCard(Boolean(data.restic_password_configured));
+        renderReadiness(data);
 
         const sel = $("enc-device");
         const prev = sel.value;
@@ -598,84 +1588,174 @@ _INDEX_HTML = r"""<!doctype html>
             opt.textContent = d.name + (d.has_backup_password ? " (password saved)" : " (needs password)");
             sel.appendChild(opt);
           }
+          const firstMissing = data.devices.find((d) => !d.has_backup_password);
           if (prev && data.devices.some((d) => d.name === prev)) sel.value = prev;
+          else if (firstMissing) sel.value = firstMissing.name;
         }
+        updateEncOverwriteVisibility();
 
         const list = $("devices-list");
         if (!data.devices.length) {
-          list.innerHTML = '<p class="hint">No devices paired yet. Plug a device in via USB and use Step 1 above.</p>';
+          list.innerHTML = '<div class="callout info" style="margin:0;">No devices paired yet. Open <strong>Pair &amp; Setup</strong> to connect an iPhone or iPad over USB.</div>';
         } else {
           list.innerHTML = "";
           for (const d of data.devices) {
             const card = document.createElement("div");
             card.className = "device-card";
             const ready = d.has_backup_password && data.restic_password_configured;
-            card.innerHTML = `
-              <div class="device-top">
-                <div>
-                  <strong>${escapeHtml(d.name)}</strong>
-                  <span class="mono" style="color:var(--muted);margin-left:0.5rem;">${escapeHtml(d.udid)}</span>
-                </div>
-                <div class="row">
-                  <span class="pill ${d.has_backup_password ? "ok" : "warn"}">${d.has_backup_password ? "Backup Pass ✓" : "Needs Encryption"}</span>
-                  <span class="pill ${d.has_latest_backup ? "ok" : ""}">${d.has_latest_backup ? "Backup: " + fmtBytes(d.latest_bytes) : "No Backup Yet"}</span>
-                  <span class="pill ${d.has_imessage_archive ? "ok" : ""}">${d.has_imessage_archive ? "iMessage HTML ✓" : "No HTML Yet"}</span>
-                  <span class="pill ${d.has_restic_repo ? "ok" : ""}">${d.has_restic_repo ? "Restic ✓" : "No Restic Yet"}</span>
-                </div>
-              </div>
-              <div class="row" style="justify-content:space-between;">
-                <div class="row">
-                  <input type="text" class="ip-edit" value="${escapeHtml(d.ip || "")}" placeholder="Static IP (e.g. 192.168.1.50)" style="width:180px;">
-                  <button type="button" class="secondary save-ip-btn">Save IP</button>
-                </div>
-                <div class="row">
-                  <button type="button" class="usb-btn" ${busy || !ready ? "disabled" : ""}>USB Backup</button>
-                  <button type="button" class="secondary wifi-btn" ${busy || !ready ? "disabled" : ""}>Wi-Fi Backup</button>
-                  <button type="button" class="secondary export-btn" ${busy || !d.has_latest_backup || !d.has_backup_password ? "disabled" : ""}>Export HTML</button>
-                  <button type="button" class="danger del-btn" ${busy ? "disabled" : ""}>Remove</button>
-                </div>
-              </div>
-            `;
-            card.querySelector(".save-ip-btn").onclick = async () => {
-              const newIp = card.querySelector(".ip-edit").value.trim();
-              try {
-                await api("POST", "/api/devices/update-ip", { name: d.name, ip: newIp });
-                showToast("Updated IP for " + d.name, "ok");
-                await refreshAll();
-              } catch (e) { showToast(e.message, "err"); }
+
+            const top = document.createElement("div");
+            top.className = "row-between";
+            top.style.marginBottom = "0.55rem";
+
+            const identity = document.createElement("div");
+            identity.className = "row";
+            const nameEl = document.createElement("span");
+            nameEl.className = "device-name";
+            nameEl.textContent = d.name;
+            const udidBtn = document.createElement("button");
+            udidBtn.type = "button";
+            udidBtn.className = "copy-chip mono";
+            udidBtn.title = "Click to copy UDID";
+            udidBtn.textContent = d.udid;
+            udidBtn.onclick = () => copyText(d.udid, udidBtn, "Copied \u2713");
+            identity.appendChild(nameEl);
+            identity.appendChild(udidBtn);
+            top.appendChild(identity);
+
+            const manageBtn = document.createElement("button");
+            manageBtn.type = "button";
+            manageBtn.className = "ghost sm";
+            manageBtn.textContent = "Manage";
+            manageBtn.onclick = () => {
+              switchTab("settings");
+              setTimeout(() => {
+                const row = $("manage-dev-" + d.name);
+                if (row) {
+                  row.classList.add("highlight");
+                  row.scrollIntoView({ behavior: "smooth", block: "center" });
+                  setTimeout(() => row.classList.remove("highlight"), 2200);
+                }
+              }, 40);
             };
-            card.querySelector(".usb-btn").onclick = async () => {
+            top.appendChild(manageBtn);
+            card.appendChild(top);
+
+            const pills = document.createElement("div");
+            pills.className = "row";
+            pills.style.marginBottom = "0.7rem";
+            const addPill = (text, cls, title) => {
+              const sp = document.createElement("span");
+              sp.className = "pill" + (cls ? " " + cls : "");
+              sp.textContent = text;
+              if (title) sp.title = title;
+              pills.appendChild(sp);
+            };
+            addPill(d.has_backup_password ? "Encrypted \u2713" : "Needs Encryption", d.has_backup_password ? "ok" : "warn");
+            if (d.size_pending && !d.latest_bytes) {
+              addPill("Backup: Updating\u2026", "info", "Backup is actively running; directory size will refresh on completion");
+            } else if (d.has_latest_backup) {
+              addPill("Backup: " + fmtBytes(d.latest_bytes), "ok");
+            } else {
+              addPill("No Backup Yet", "");
+            }
+            if (d.last_backup_at) {
+              addPill("Last backup: " + fmtRelativeTime(d.last_backup_at), "ok", fmtLocalTime(d.last_backup_at) + " (" + d.last_backup_at + ")");
+            } else if (d.last_job_status === "failed") {
+              addPill("Last run failed", "err", fmtLocalTime(d.last_job_at));
+            }
+            addPill(d.has_imessage_archive ? "iMessage HTML \u2713" : "No HTML Yet", d.has_imessage_archive ? "ok" : "");
+            addPill(d.has_restic_repo ? "Restic \u2713" : "No Restic Yet", d.has_restic_repo ? "ok" : "");
+            card.appendChild(pills);
+
+            const actionRow = document.createElement("div");
+            actionRow.className = "row-between";
+
+            const blockerWrap = document.createElement("div");
+            blockerWrap.className = "row";
+            if (!d.has_backup_password) {
+              const b = document.createElement("button");
+              b.type = "button";
+              b.className = "link-pill";
+              b.textContent = "Enable encryption \u2192";
+              b.onclick = () => {
+                $("enc-device").value = d.name;
+                updateEncOverwriteVisibility();
+                switchTab("setup", { focusId: "enc-pw" });
+              };
+              blockerWrap.appendChild(b);
+            } else if (!data.restic_password_configured) {
+              const b = document.createElement("button");
+              b.type = "button";
+              b.className = "link-pill";
+              b.textContent = "Set Restic passphrase \u2192";
+              b.onclick = () => switchTab("settings", { focusId: "restic-pw" });
+              blockerWrap.appendChild(b);
+            }
+            actionRow.appendChild(blockerWrap);
+
+            const btnGroup = document.createElement("div");
+            btnGroup.className = "row";
+            const blockerReason = !d.has_backup_password
+              ? "Enable device encryption in Pair & Setup first"
+              : (!data.restic_password_configured ? "Set the Restic passphrase in Settings & Snippets first" : "");
+
+            const usbBtn = document.createElement("button");
+            usbBtn.type = "button";
+            usbBtn.className = "sm";
+            usbBtn.textContent = "USB Backup";
+            usbBtn.disabled = busy || !ready;
+            usbBtn.title = busy ? "Another job is currently running" : (blockerReason || "Run encrypted backup over USB (fastest for initial backup)");
+            usbBtn.onclick = async () => {
               try {
                 const res = await api("POST", "/backup", { device: d.name, usb_mode: true });
                 showToast("Started USB backup (" + res.job_id + "). Unlock iPhone if prompted.", "info");
-                await refreshAll();
+                await pollStatus();
               } catch (e) { showToast(e.message, "err"); }
             };
-            card.querySelector(".wifi-btn").onclick = async () => {
+
+            const wifiBtn = document.createElement("button");
+            wifiBtn.type = "button";
+            wifiBtn.className = "secondary sm";
+            wifiBtn.textContent = "Wi-Fi Backup";
+            wifiBtn.disabled = busy || !ready;
+            wifiBtn.title = busy ? "Another job is currently running" : (blockerReason || "Run encrypted backup over Wi-Fi RemotePairing");
+            wifiBtn.onclick = async () => {
               try {
                 const res = await api("POST", "/backup", { device: d.name, usb_mode: false });
                 showToast("Started Wi-Fi backup (" + res.job_id + "). Enter passcode on iPhone when prompted.", "info");
-                await refreshAll();
+                await pollStatus();
               } catch (e) { showToast(e.message, "err"); }
             };
-            card.querySelector(".export-btn").onclick = async () => {
+
+            const expBtn = document.createElement("button");
+            expBtn.type = "button";
+            expBtn.className = "secondary sm";
+            expBtn.textContent = "Export HTML";
+            expBtn.disabled = busy || !d.has_latest_backup || !d.has_backup_password;
+            expBtn.title = busy
+              ? "Another job is currently running"
+              : (!d.has_backup_password
+                ? "Requires device encryption password"
+                : (!d.has_latest_backup ? "Run a backup first before exporting HTML" : "Rebuild browsable iMessage HTML archive from latest backup"));
+            expBtn.onclick = async () => {
               try {
                 const res = await api("POST", "/backup", { device: d.name, export_only: true, with_restic: false });
                 showToast("Started iMessage HTML export (" + res.job_id + ").", "info");
-                await refreshAll();
+                await pollStatus();
               } catch (e) { showToast(e.message, "err"); }
             };
-            card.querySelector(".del-btn").onclick = async () => {
-              if (!confirm("Remove '" + d.name + "' from devices.json? (Backup files on disk are kept.)")) return;
-              try {
-                await api("DELETE", "/api/devices/" + encodeURIComponent(d.name));
-                showToast("Removed " + d.name + " from registry.", "ok");
-                await refreshAll();
-              } catch (e) { showToast(e.message, "err"); }
-            };
+
+            btnGroup.appendChild(usbBtn);
+            btnGroup.appendChild(wifiBtn);
+            btnGroup.appendChild(expBtn);
+            actionRow.appendChild(btnGroup);
+            card.appendChild(actionRow);
             list.appendChild(card);
           }
         }
+
+        renderManageDevices(data, busy);
 
         const withIp = data.devices.filter((d) => d.ip);
         if (!withIp.length) {
@@ -691,13 +1771,69 @@ _INDEX_HTML = r"""<!doctype html>
         }
       }
 
+      async function scanUsbDevices(silent) {
+        if (authRequired && !token) return;
+        lastScannedAt = Date.now();
+        $("usb-scan-status").textContent = "Scanning USB\u2026";
+        $("usb-list").innerHTML = "";
+        try {
+          const res = await api("GET", "/api/usb-devices");
+          const devs = res.devices || [];
+          $("usb-scan-status").textContent = devs.length
+            ? ("Found " + devs.length + " device(s) \u2014 click to select:")
+            : "No USB iOS devices found. Check cable & unlock phone.";
+          for (const d of devs) {
+            const btn = document.createElement("button");
+            btn.type = "button";
+            btn.className = "usb-chip mono" + (selectedUsbUdid === d.udid ? " selected" : "");
+            btn.textContent = (d.device_name ? d.device_name + " \u00b7 " : "") + d.udid + " (" + d.connection_type + ")";
+            btn.onclick = () => {
+              selectedUsbUdid = d.udid;
+              $("pair-udid").value = d.udid;
+              const slug = slugifyDeviceName(d.device_name);
+              if (!$("pair-name").value.trim() && slug) {
+                $("pair-name").value = slug;
+              }
+              for (const el of $("usb-list").querySelectorAll(".usb-chip")) {
+                el.classList.remove("selected");
+              }
+              btn.classList.add("selected");
+            };
+            $("usb-list").appendChild(btn);
+          }
+        } catch (e) {
+          $("usb-scan-status").textContent = "";
+          if (!silent) showToast(e.message, "err");
+        }
+      }
+
+      async function refreshHistory() {
+        if ((authRequired && !token) || historyInFlight) return;
+        historyInFlight = true;
+        try {
+          const res = await api("GET", "/api/history");
+          renderHistory(res.jobs || []);
+        } catch (_) {
+        } finally {
+          historyInFlight = false;
+        }
+      }
+
       async function refreshDevices() {
         if ((authRequired && !token) || devicesInFlight) return;
         devicesInFlight = true;
         try {
           const devs = await api("GET", "/api/devices");
-          lastDevicesData = devs;
           renderDevices(devs, Boolean(lastBusy));
+          if (!initialTabPicked) {
+            initialTabPicked = true;
+            const hashTab = getHashTab();
+            if (hashTab) {
+              switchTab(hashTab, { updateHash: false });
+            } else {
+              switchTab(devs.devices && devs.devices.length === 0 ? "setup" : "dashboard", { updateHash: true });
+            }
+          }
         } catch (_) {
         } finally {
           devicesInFlight = false;
@@ -716,6 +1852,8 @@ _INDEX_HTML = r"""<!doctype html>
           }
           if (wasBusy === true && !lastBusy) {
             refreshDevices();
+            refreshHistory();
+            if ($("live-log-details").open) fetchJobLog();
           }
           if (pollTimer) clearTimeout(pollTimer);
           pollTimer = setTimeout(pollStatus, lastBusy ? 2000 : 10000);
@@ -725,12 +1863,31 @@ _INDEX_HTML = r"""<!doctype html>
       async function refreshAll() {
         if (authRequired && !token) return;
         refreshDevices();
+        refreshHistory();
+        if ($("live-log-details").open) fetchJobLog();
         await pollStatus();
+      }
+
+      for (const btn of document.querySelectorAll(".tab-btn")) {
+        btn.addEventListener("click", () => switchTab(btn.dataset.tab));
+      }
+      window.addEventListener("hashchange", () => {
+        const t = getHashTab();
+        if (t && t !== currentTab) switchTab(t, { updateHash: false });
+      });
+
+      for (const btn of document.querySelectorAll(".pw-toggle")) {
+        btn.addEventListener("click", () => {
+          const target = $(btn.dataset.togglePw);
+          if (!target) return;
+          const show = target.type === "password";
+          target.type = show ? "text" : "password";
+          btn.textContent = show ? "Hide" : "Show";
+        });
       }
 
       $("auth-form").addEventListener("submit", async (ev) => {
         ev.preventDefault();
-        clearToast();
         token = $("token-input").value.trim();
         if (!token) return;
         try {
@@ -745,90 +1902,126 @@ _INDEX_HTML = r"""<!doctype html>
 
       $("lock-btn").addEventListener("click", () => lockUI("Locked. Token cleared from browser session."));
       $("refresh-btn").addEventListener("click", () => refreshAll());
+      $("goto-pair-btn").addEventListener("click", () => switchTab("setup", { focusId: "pair-name" }));
+      $("settings-goto-pair-btn").addEventListener("click", () => switchTab("setup", { focusId: "pair-name" }));
 
-      $("cancel-btn").addEventListener("click", async () => {
+      $("cancel-btn").addEventListener("click", () => {
+        $("cancel-btn").classList.add("hidden");
+        $("cancel-confirm-wrap").classList.remove("hidden");
+        if (cancelConfirmTimer) clearTimeout(cancelConfirmTimer);
+        cancelConfirmTimer = setTimeout(resetCancelConfirm, 5000);
+      });
+      $("cancel-keep-btn").addEventListener("click", () => resetCancelConfirm());
+      $("cancel-confirm-btn").addEventListener("click", async () => {
+        resetCancelConfirm();
         try {
           await api("POST", "/cancel");
           showToast("Cancellation requested.", "info");
-          await refreshAll();
+          await pollStatus();
         } catch (e) { showToast(e.message, "err"); }
       });
+
+      $("live-log-details").addEventListener("toggle", () => {
+        if ($("live-log-details").open) fetchJobLog();
+        else stopLogPolling();
+      });
+      $("copy-log-btn").addEventListener("click", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        copyText($("live-log-pre").textContent || "", $("copy-log-btn"), "Copied \u2713");
+      });
+      $("copy-pis-btn").addEventListener("click", () => {
+        copyText($("snippet-pis").textContent || "", $("copy-pis-btn"), "Copied \u2713");
+      });
+      $("copy-dhcp-btn").addEventListener("click", () => {
+        copyText($("snippet-dhcp").textContent || "", $("copy-dhcp-btn"), "Copied \u2713");
+      });
+
+      $("restic-replace-btn").addEventListener("click", () => {
+        replaceResticOpen = !replaceResticOpen;
+        renderResticCard(Boolean(lastDevicesData && lastDevicesData.restic_password_configured));
+        if (replaceResticOpen) $("restic-pw").focus();
+      });
+      $("restic-pw").addEventListener("input", () => updatePasswordMatchHint("restic-pw", "restic-pw-confirm", "restic-pw-match"));
+      $("restic-pw-confirm").addEventListener("input", () => updatePasswordMatchHint("restic-pw", "restic-pw-confirm", "restic-pw-match"));
 
       $("restic-form").addEventListener("submit", async (ev) => {
         ev.preventDefault();
         const pw = $("restic-pw").value;
         const cf = $("restic-pw-confirm").value;
         if (pw !== cf) { showToast("Restic passwords do not match.", "err"); return; }
+        const overwrite = Boolean(lastDevicesData && lastDevicesData.restic_password_configured);
         try {
-          await api("POST", "/api/restic-password", { password: pw });
+          await api("POST", "/api/restic-password", { password: pw, overwrite });
           $("restic-pw").value = "";
           $("restic-pw-confirm").value = "";
-          showToast("Saved /config/secrets/restic.pass (0600).", "ok");
-          await refreshAll();
+          updatePasswordMatchHint("restic-pw", "restic-pw-confirm", "restic-pw-match");
+          replaceResticOpen = false;
+          showToast(overwrite ? "Replaced /config/secrets/restic.pass (0600)." : "Saved /config/secrets/restic.pass (0600).", "ok");
+          await refreshDevices();
         } catch (e) { showToast(e.message, "err"); }
       });
 
-      $("scan-usb-btn").addEventListener("click", async () => {
-        $("usb-scan-status").textContent = "Scanning USB…";
-        $("usb-list").innerHTML = "";
-        try {
-          const res = await api("GET", "/api/usb-devices");
-          const devs = res.devices || [];
-          $("usb-scan-status").textContent = devs.length ? ("Found " + devs.length + " device(s) — click to fill UDID:") : "No USB iOS devices found. Check cable & unlock phone.";
-          for (const d of devs) {
-            const btn = document.createElement("button");
-            btn.type = "button";
-            btn.className = "usb-chip mono";
-            btn.textContent = (d.device_name ? d.device_name + " · " : "") + d.udid + " (" + d.connection_type + ")";
-            btn.onclick = () => { $("pair-udid").value = d.udid; };
-            $("usb-list").appendChild(btn);
-          }
-        } catch (e) {
-          $("usb-scan-status").textContent = "";
-          showToast(e.message, "err");
-        }
-      });
+      $("scan-usb-btn").addEventListener("click", () => scanUsbDevices(false));
 
       $("pair-form").addEventListener("submit", async (ev) => {
         ev.preventDefault();
         const name = $("pair-name").value.trim();
         const ip = $("pair-ip").value.trim();
         const udid = $("pair-udid").value.trim();
+        $("pair-error-box").classList.add("hidden");
         $("pair-submit").disabled = true;
-        showToast("Pairing '" + name + "' over USB… Unlock the phone and tap Trust if prompted.", "info");
+        showToast("Pairing '" + name + "' over USB\u2026 Unlock the phone and tap Trust if prompted.", "info");
         try {
           const res = await api("POST", "/api/pair", { name, ip: ip || null, udid: udid || null });
           showToast("Paired '" + res.device.name + "' (UDID " + res.device.udid + ") and enabled Wi-Fi sync!", "ok");
           $("pair-name").value = "";
           $("pair-ip").value = "";
           $("pair-udid").value = "";
-          await refreshAll();
+          selectedUsbUdid = "";
+          await refreshDevices();
           $("enc-device").value = res.device.name;
+          updateEncOverwriteVisibility();
+          $("enc-pw").focus();
         } catch (e) {
-          showToast(e.message, "err");
+          const msg = e.message || "Pairing failed";
+          const lower = msg.toLowerCase();
+          if (lower.indexOf("password protected") >= 0 || lower.indexOf("still locked") >= 0) {
+            const box = $("pair-error-box");
+            box.textContent = "iPhone is locked. Swipe up to the Home Screen (not just Face ID on the Lock Screen), unplug and replug if needed, keep the screen awake, then click Pair again.";
+            box.classList.remove("hidden");
+          }
+          showToast(msg, "err");
         } finally {
           $("pair-submit").disabled = false;
         }
       });
+
+      $("enc-device").addEventListener("change", updateEncOverwriteVisibility);
+      $("enc-pw").addEventListener("input", () => updatePasswordMatchHint("enc-pw", "enc-pw-confirm", "enc-pw-match"));
+      $("enc-pw-confirm").addEventListener("input", () => updatePasswordMatchHint("enc-pw", "enc-pw-confirm", "enc-pw-match"));
 
       $("enc-form").addEventListener("submit", async (ev) => {
         ev.preventDefault();
         const name = $("enc-device").value;
         const pw = $("enc-pw").value;
         const cf = $("enc-pw-confirm").value;
+        const overwrite = Boolean($("enc-overwrite").checked);
         if (!name) { showToast("Select a paired device first.", "err"); return; }
         if (pw !== cf) { showToast("Backup encryption passwords do not match.", "err"); return; }
         $("enc-submit").disabled = true;
-        showToast("Enabling encrypted backups on '" + name + "' over USB… Unlock phone if prompted.", "info");
+        showToast("Enabling encrypted backups on '" + name + "' over USB\u2026 Unlock phone if prompted.", "info");
         try {
-          const res = await api("POST", "/api/enable-encryption", { name, password: pw });
+          const res = await api("POST", "/api/enable-encryption", { name, password: pw, overwrite });
           $("enc-pw").value = "";
           $("enc-pw-confirm").value = "";
+          $("enc-overwrite").checked = false;
+          updatePasswordMatchHint("enc-pw", "enc-pw-confirm", "enc-pw-match");
           const msg = res.newly_enabled
             ? "Enabled encrypted backups on '" + name + "' and saved 0600 secret."
             : "Encrypted backups were already enabled on '" + name + "'; password verified/saved.";
           showToast(msg, "ok");
-          await refreshAll();
+          await refreshDevices();
         } catch (e) {
           showToast(e.message, "err");
         } finally {

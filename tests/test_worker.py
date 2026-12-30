@@ -1926,3 +1926,200 @@ def test_server_status_exposes_live_progress_and_duration(tmp_path: Path) -> Non
         srv.shutdown()
         srv.server_close()
         thread.join(timeout=2.0)
+
+
+def test_describe_devices_size_cache_active_skip_and_invalidation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from iphone_backup_worker import onboarding
+
+    onboarding.invalidate_device_size_cache()
+    cfg = _make_config(tmp_path)
+    latest_dir = cfg.device_backup_root("willy-iphone") / "latest"
+    latest_dir.mkdir(parents=True, exist_ok=True)
+    (latest_dir / "blob.bin").write_bytes(b"0123456789")
+
+    calls = 0
+
+    def _counting_size(root: Path) -> int:
+        nonlocal calls
+        calls += 1
+        return runner.compute_dir_size(root)
+
+    monkeypatch.setattr(onboarding, "compute_dir_size", _counting_size)
+
+    # Uncached + active_device skips FUSE walk cleanly
+    pending = onboarding.describe_devices(cfg, active_device="willy-iphone")
+    assert calls == 0
+    assert pending["devices"][0]["latest_bytes"] == 0
+    assert pending["devices"][0]["size_pending"] is True
+
+    # First idle call computes and caches size
+    first = onboarding.describe_devices(cfg)
+    assert calls == 1
+    assert first["devices"][0]["latest_bytes"] == 10
+    assert first["devices"][0]["size_pending"] is False
+
+    # Second call within TTL hits cache
+    second = onboarding.describe_devices(cfg)
+    assert calls == 1
+    assert second["devices"][0]["latest_bytes"] == 10
+
+    # Active device reuses cached size without re-walking
+    during_job = onboarding.describe_devices(cfg, active_device="willy-iphone")
+    assert calls == 1
+    assert during_job["devices"][0]["latest_bytes"] == 10
+    assert during_job["devices"][0]["size_pending"] is False
+
+    # Invalidation forces recompute on next idle call
+    (latest_dir / "blob2.bin").write_bytes(b"abcd")
+    onboarding.invalidate_device_size_cache(latest_dir)
+    after = onboarding.describe_devices(cfg)
+    assert calls == 2
+    assert after["devices"][0]["latest_bytes"] == 14
+
+
+def test_pair_usb_device_retries_password_protected_then_succeeds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from iphone_backup_worker import onboarding
+
+    cfg = _make_config(tmp_path, devices={})
+    attempts: list[list[str]] = []
+
+    def _fake_run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        attempts.append(cmd)
+        if cmd[:3] == ["pymobiledevice3", "lockdown", "pair"] and len(attempts) < 3:
+            return subprocess.CompletedProcess(
+                cmd,
+                1,
+                stdout="",
+                stderr="ERROR Device is password protected. Please unlock and retry.",
+            )
+        return subprocess.CompletedProcess(cmd, 0, stdout="ok", stderr="")
+
+    monkeypatch.setattr(onboarding.subprocess, "run", _fake_run)
+    monkeypatch.setattr(onboarding, "detect_usb_udid", lambda _u: "00008130-UNLOCKED")
+    monkeypatch.setattr(onboarding.time, "sleep", lambda _s: None)
+
+    dev = onboarding.pair_usb_device(
+        cfg,
+        name="willy-iphone",
+        ip="192.168.1.50",
+        unlock_retry_seconds=45,
+        unlock_retry_interval=3.0,
+    )
+    assert dev.udid == "00008130-UNLOCKED"
+    assert len(attempts) == 5
+    assert config.load_devices_json(cfg.devices_json_path)["willy-iphone"].udid == (
+        "00008130-UNLOCKED"
+    )
+
+    # Retry window expiry returns actionable locked-device error
+    clock = {"t": 100.0}
+
+    def _fake_mono() -> float:
+        val = clock["t"]
+        clock["t"] += 25.0
+        return val
+
+    def _always_locked(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(
+            cmd,
+            1,
+            stdout="",
+            stderr="ERROR Device is password protected. Please unlock and retry.",
+        )
+
+    monkeypatch.setattr(onboarding.subprocess, "run", _always_locked)
+    monkeypatch.setattr(onboarding.time, "monotonic", _fake_mono)
+    with pytest.raises(onboarding.OnboardingError, match="still locked"):
+        onboarding.pair_usb_device(
+            cfg,
+            name="locked-phone",
+            unlock_retry_seconds=30,
+            unlock_retry_interval=3.0,
+        )
+
+
+def test_job_log_and_persisted_history_endpoints(tmp_path: Path) -> None:
+    cleaned = runner.sanitize_log_lines(
+        "\x1b[32mStarting backup\x1b[0m\nEnter backup password:\nsecret123 leaked\nDone\n",
+        redact_secret="secret123",
+    )
+    assert cleaned == ["Starting backup", "Done"]
+
+    cfg = _make_config(tmp_path)
+
+    class _LogRunner:
+        def run_backup_job(
+            self,
+            device: config.DeviceConfig,
+            job_id: str,
+            cancel_event: threading.Event,
+            passcode_wait_timeout: int | None = None,
+            usb_mode: bool = False,
+            stage_callback: object = None,
+            progress_callback: object = None,
+            log_callback: object = None,
+        ) -> runner.JobResult:
+            _ = (cancel_event, passcode_wait_timeout, usb_mode)
+            stage_callback("backup")  # type: ignore[operator]
+            progress_callback(10.0, "Backing up device (10%)")  # type: ignore[operator]
+            log_callback("Backing up 10%")  # type: ignore[operator]
+            return runner.JobResult(
+                job_id=job_id,
+                device=device.name,
+                status="succeeded",
+                error_code=None,
+                error_message=None,
+                started_at="2026-12-30T10:00:00Z",
+                finished_at="2026-12-30T10:02:00Z",
+                duration_seconds=120,
+                stage="done",
+                backup_bytes=2048,
+            )
+
+    mgr = server.JobManager(cfg, runner=_LogRunner())  # type: ignore[arg-type]
+    srv = server.create_server(cfg, host="127.0.0.1", port=0, manager=mgr)
+    port = srv.server_address[1]
+    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread.start()
+    try:
+        # Both endpoints require Bearer auth when BYPASS_LOCAL_AUTH is false
+        for path in ("/api/job-log", "/api/history"):
+            st_unauth, _ = _http_req(port, "GET", path, token=None)
+            assert st_unauth == 401
+
+        st, _ = _http_req(
+            port,
+            "POST",
+            "/backup",
+            token=cfg.worker_auth_token,
+            body=b'{"device":"willy-iphone","usb_mode":true}',
+        )
+        assert st == 202
+        mgr.shutdown(wait_timeout=2.0)
+
+        st, log_data = _http_req(port, "GET", "/api/job-log", token=cfg.worker_auth_token)
+        assert st == 200
+        lines = [entry["line"] for entry in log_data["lines"]]  # type: ignore[union-attr]
+        assert "Backing up 10%" in lines
+        assert any("Job succeeded" in line for line in lines)
+
+        st, hist_data = _http_req(port, "GET", "/api/history", token=cfg.worker_auth_token)
+        assert st == 200
+        assert len(hist_data["jobs"]) == 1  # type: ignore[arg-type]
+        assert cfg.history_json_path.is_file()
+
+        # Simulate container restart — fresh JobManager reloads /config/history.json
+        mgr2 = server.JobManager(cfg)
+        st2 = mgr2.get_status()
+        assert st2["last_job"]["status"] == "succeeded"  # type: ignore[index]
+        assert st2["last_job"]["finished_at"] == "2026-12-30T10:02:00Z"  # type: ignore[index]
+        devs = _http_req(port, "GET", "/api/devices", token=cfg.worker_auth_token)[1]
+        assert devs["devices"][0]["last_backup_at"] == "2026-12-30T10:02:00Z"  # type: ignore[index]
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        thread.join(timeout=2.0)

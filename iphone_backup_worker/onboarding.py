@@ -8,6 +8,7 @@ import inspect
 import json
 import logging
 import subprocess
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -25,6 +26,40 @@ from iphone_backup_worker.config import (
 from iphone_backup_worker.runner import compute_dir_size, has_existing_backup
 
 logger = logging.getLogger(__name__)
+
+_SIZE_CACHE_TTL_SECONDS = 30.0
+_SIZE_CACHE_LOCK = threading.Lock()
+_SIZE_CACHE: dict[Path, tuple[float, int]] = {}
+_LOCKED_DEVICE_PATTERNS = ("password protected", "passwordprotected", "passwordrequired")
+
+
+def invalidate_device_size_cache(latest_dir: Path | None = None) -> None:
+    """Clear cached backup directory size for one device or all devices."""
+    with _SIZE_CACHE_LOCK:
+        if latest_dir is None:
+            _SIZE_CACHE.clear()
+        else:
+            _SIZE_CACHE.pop(latest_dir, None)
+
+
+def _cached_dir_size(latest_dir: Path, skip_walk: bool = False) -> tuple[int, bool]:
+    """Return (bytes, size_pending) with a 30s TTL cache to avoid FUSE walks mid-backup."""
+    if not latest_dir.is_dir():
+        invalidate_device_size_cache(latest_dir)
+        return (0, False)
+    now = time.monotonic()
+    with _SIZE_CACHE_LOCK:
+        cached = _SIZE_CACHE.get(latest_dir)
+    if skip_walk:
+        if cached is not None:
+            return (cached[1], False)
+        return (0, True)
+    if cached is not None and (now - cached[0]) < _SIZE_CACHE_TTL_SECONDS:
+        return (cached[1], False)
+    size = compute_dir_size(latest_dir)
+    with _SIZE_CACHE_LOCK:
+        _SIZE_CACHE[latest_dir] = (time.monotonic(), size)
+    return (size, False)
 
 
 class OnboardingError(RuntimeError):
@@ -366,6 +401,8 @@ def pair_usb_device(
     ip: str | None = None,
     udid: str | None = None,
     timeout: int = 120,
+    unlock_retry_seconds: int = 45,
+    unlock_retry_interval: float = 3.0,
 ) -> DeviceConfig:
     """Pair a USB-connected iOS device, enable Wi-Fi sync + RemotePairing, and persist."""
     safe_name = validate_device_name(name)
@@ -380,25 +417,47 @@ def pair_usb_device(
         ["pymobiledevice3", "lockdown", "remotepairing", *udid_args, "--pair"],
     ]
 
-    for cmd in steps:
-        logger.info("Running onboarding step: %s", " ".join(cmd))
-        try:
-            proc = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                timeout=timeout,
-                check=False,
-            )
-        except subprocess.TimeoutExpired as exc:
-            raise OnboardingError(
-                f"Timed out running {' '.join(cmd)} — unlock the device and tap Trust"
-            ) from exc
-        except OSError as exc:
-            raise OnboardingError(f"Failed executing {cmd[0]}: {exc}") from exc
+    for idx, cmd in enumerate(steps):
+        retry_deadline = time.monotonic() + max(0, unlock_retry_seconds)
+        attempt = 0
+        while True:
+            attempt += 1
+            logger.info("Running onboarding step: %s (attempt %d)", " ".join(cmd), attempt)
+            try:
+                proc = subprocess.run(
+                    cmd,
+                    capture_output=True,
+                    text=True,
+                    timeout=timeout,
+                    check=False,
+                )
+            except subprocess.TimeoutExpired as exc:
+                raise OnboardingError(
+                    f"Timed out running {' '.join(cmd)} — unlock the device and tap Trust"
+                ) from exc
+            except OSError as exc:
+                raise OnboardingError(f"Failed executing {cmd[0]}: {exc}") from exc
 
-        if proc.returncode != 0:
+            if proc.returncode == 0:
+                break
+
             detail = (proc.stderr or proc.stdout or "").strip()
+            is_locked = idx == 0 and any(pat in detail.lower() for pat in _LOCKED_DEVICE_PATTERNS)
+            if is_locked and unlock_retry_seconds > 0:
+                remaining = retry_deadline - time.monotonic()
+                if remaining > 0:
+                    logger.info(
+                        "Device is locked during pairing; retrying in %.1fs (%.0fs left)",
+                        min(unlock_retry_interval, remaining),
+                        remaining,
+                    )
+                    time.sleep(min(unlock_retry_interval, remaining))
+                    continue
+                raise OnboardingError(
+                    "Device is still locked (password protected). Unlock the iPhone to the "
+                    "Home Screen, keep the screen awake, and retry pairing."
+                )
+
             detail = detail[-400:] if len(detail) > 400 else detail
             hint = f": {detail}" if detail else ""
             raise OnboardingError(f"Step failed (rc={proc.returncode}): {' '.join(cmd)}{hint}")
@@ -514,7 +573,11 @@ def configure_device_encryption(
     }
 
 
-def describe_devices(config: WorkerConfig) -> dict[str, Any]:
+def describe_devices(
+    config: WorkerConfig,
+    active_device: str | None = None,
+    last_jobs: dict[str, dict[str, Any]] | None = None,
+) -> dict[str, Any]:
     """Return non-secret readiness and disk-usage info for all configured devices."""
     reload_devices_from_disk(config)
     restic_configured = config.restic_password_file.is_file() and bool(
@@ -530,6 +593,11 @@ def describe_devices(config: WorkerConfig) -> dict[str, Any]:
         latest_dir = dev_root / "latest"
         archive_dir = dev_root / "imessage-archive"
         restic_dir = dev_root / "restic-repo"
+        latest_bytes, size_pending = _cached_dir_size(
+            latest_dir,
+            skip_walk=(active_device == dev.name),
+        )
+        job_info = (last_jobs or {}).get(dev.name) or {}
 
         items.append(
             {
@@ -541,7 +609,12 @@ def describe_devices(config: WorkerConfig) -> dict[str, Any]:
                 "has_imessage_archive": (archive_dir / "index.html").is_file()
                 or (archive_dir.is_dir() and any(archive_dir.iterdir())),
                 "has_restic_repo": (restic_dir / "config").is_file(),
-                "latest_bytes": compute_dir_size(latest_dir) if latest_dir.is_dir() else 0,
+                "latest_bytes": latest_bytes,
+                "size_pending": size_pending,
+                "last_backup_at": job_info.get("last_succeeded_at"),
+                "last_job_at": job_info.get("last_job_at"),
+                "last_job_status": job_info.get("last_job_status"),
+                "last_job_duration": job_info.get("last_job_duration"),
             }
         )
 

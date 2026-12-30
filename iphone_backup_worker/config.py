@@ -95,6 +95,10 @@ class WorkerConfig:
         return self.config_dir / "devices.json"
 
     @property
+    def history_json_path(self) -> Path:
+        return self.config_dir / "history.json"
+
+    @property
     def job_lock_path(self) -> Path:
         return self.config_dir / ".job.lock"
 

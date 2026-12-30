@@ -11,10 +11,12 @@ import os
 import signal
 import threading
 import time
+from collections import deque
 from collections.abc import Callable
 from dataclasses import replace
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import Any, TypeVar
 from urllib.parse import unquote
 
@@ -36,7 +38,32 @@ _T = TypeVar("_T")
 logger = logging.getLogger(__name__)
 
 _MAX_BODY_BYTES = 65536
+_MAX_HISTORY_ENTRIES = 20
+_MAX_JOB_LOG_LINES = 80
 _TAILSCALE_CGNAT = ipaddress.ip_network("100.64.0.0/10")
+
+
+def _load_history(path: Path) -> list[dict[str, Any]]:
+    if not path.is_file():
+        return []
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        logger.warning("Failed loading job history from %s: %s", path, exc)
+        return []
+    if not isinstance(data, list):
+        logger.warning("Invalid job history format in %s (expected list)", path)
+        return []
+    return [dict(item) for item in data if isinstance(item, dict)][:_MAX_HISTORY_ENTRIES]
+
+
+def _save_history(path: Path, entries: list[dict[str, Any]]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_name(f".{path.name}.tmp.{os.getpid()}")
+    tmp_path.write_text(
+        json.dumps(entries[:_MAX_HISTORY_ENTRIES], indent=2) + "\n", encoding="utf-8"
+    )
+    os.replace(tmp_path, path)
 
 
 def _is_private_or_loopback(ip_str: str) -> bool:
@@ -97,6 +124,66 @@ class JobManager:
         self._active_file_lock: JobFileLock | None = None
         self._onboarding_active: str | None = None
         self._job_started_mono: float | None = None
+        self._history: list[dict[str, Any]] = _load_history(config.history_json_path)
+        self._job_logs: deque[dict[str, str]] = deque(maxlen=_MAX_JOB_LOG_LINES)
+        self._job_log_id: str | None = None
+
+    def current_device_name(self) -> str | None:
+        with self._lock:
+            return self._current_job.device if self._current_job is not None else None
+
+    def get_history(self) -> list[dict[str, Any]]:
+        with self._lock:
+            return [dict(item) for item in self._history]
+
+    def get_last_job_by_device(self) -> dict[str, dict[str, Any]]:
+        with self._lock:
+            summary: dict[str, dict[str, Any]] = {}
+            for entry in self._history:
+                dev_name = entry.get("device")
+                if not isinstance(dev_name, str) or not dev_name:
+                    continue
+                info = summary.setdefault(
+                    dev_name,
+                    {
+                        "last_job_at": None,
+                        "last_job_status": None,
+                        "last_job_duration": None,
+                        "last_succeeded_at": None,
+                    },
+                )
+                if info["last_job_at"] is None:
+                    info["last_job_at"] = entry.get("finished_at") or entry.get("started_at")
+                    info["last_job_status"] = entry.get("status")
+                    info["last_job_duration"] = entry.get("duration_seconds")
+                if info["last_succeeded_at"] is None and entry.get("status") == "succeeded":
+                    info["last_succeeded_at"] = entry.get("finished_at") or entry.get("started_at")
+            return summary
+
+    def get_job_log(self) -> dict[str, Any]:
+        with self._lock:
+            return {"job_id": self._job_log_id, "lines": list(self._job_logs)}
+
+    def _append_job_log(self, job_id: str, line: str, stage: str | None = None) -> None:
+        cleaned = line.strip()
+        if not cleaned:
+            return
+        with self._lock:
+            if self._job_log_id != job_id:
+                return
+            eff_stage = stage
+            if eff_stage is None:
+                if self._current_job is not None and self._current_job.job_id == job_id:
+                    eff_stage = self._current_job.stage
+                else:
+                    eff_stage = "done"
+            self._job_logs.append(
+                {
+                    "ts": utc_now_iso(),
+                    "stage": eff_stage,
+                    "line": cleaned[:300],
+                }
+            )
 
     def reload_devices(self) -> None:
         with self._lock:
@@ -142,7 +229,11 @@ class JobManager:
             current = self._current_job.to_dict() if self._current_job is not None else None
             if current is not None and self._job_started_mono is not None:
                 current["duration_seconds"] = max(0, int(time.monotonic() - self._job_started_mono))
-            last = self._last_job.to_dict() if self._last_job is not None else None
+            last = (
+                self._last_job.to_dict()
+                if self._last_job is not None
+                else (dict(self._history[0]) if self._history else None)
+            )
             busy = self._current_job is not None or self._onboarding_active is not None
             devices = self.config.configured_device_names()
         return {
@@ -225,6 +316,20 @@ class JobManager:
             self._cancel_event = cancel_event
             self._active_file_lock = file_lock
             self._job_started_mono = time.monotonic()
+            self._job_logs.clear()
+            self._job_log_id = job_id
+            mode_label = (
+                "iMessage HTML export"
+                if export_only
+                else ("USB backup" if usb_mode else "Wi-Fi backup")
+            )
+            self._job_logs.append(
+                {
+                    "ts": utc_now_iso(),
+                    "stage": initial_stage,
+                    "line": f"Queued {mode_label} for {device.name}",
+                }
+            )
             self._current_job = JobResult(
                 job_id=job_id,
                 device=device.name,
@@ -338,6 +443,8 @@ class JobManager:
                     exp_kwargs["progress_callback"] = lambda pct, detail: self._update_progress(
                         job_id, pct, detail
                     )
+                if self._accepts_kwarg(self.runner.run_export_only, "log_callback"):
+                    exp_kwargs["log_callback"] = lambda line: self._append_job_log(job_id, line)
                 result = self.runner.run_export_only(**exp_kwargs)
             else:
                 bak_kwargs: dict[str, Any] = {
@@ -352,6 +459,8 @@ class JobManager:
                     bak_kwargs["progress_callback"] = lambda pct, detail: self._update_progress(
                         job_id, pct, detail
                     )
+                if self._accepts_kwarg(self.runner.run_backup_job, "log_callback"):
+                    bak_kwargs["log_callback"] = lambda line: self._append_job_log(job_id, line)
                 result = self.runner.run_backup_job(**bak_kwargs)
         except Exception as exc:
             logger.exception("Unhandled error in backup thread for %s", job_id)
@@ -372,19 +481,52 @@ class JobManager:
             )
         finally:
             try:
+                onboarding.invalidate_device_size_cache(
+                    self.config.device_backup_root(device.name) / "latest"
+                )
+            except Exception:
+                pass
+            try:
                 self.inhibit_manager.release()
             finally:
                 try:
                     file_lock.release()
                 finally:
+                    history_snapshot: list[dict[str, Any]] | None = None
                     with self._lock:
                         if result is not None:
                             self._last_job = result
+                            self._history = [result.to_dict(), *self._history][
+                                :_MAX_HISTORY_ENTRIES
+                            ]
+                            history_snapshot = [dict(item) for item in self._history]
+                            if self._job_log_id == job_id:
+                                summary = f"Job {result.status}"
+                                if result.error_code:
+                                    summary += f" ({result.error_code})"
+                                if result.error_message:
+                                    summary += f": {result.error_message}"
+                                self._job_logs.append(
+                                    {
+                                        "ts": utc_now_iso(),
+                                        "stage": result.stage,
+                                        "line": summary[:300],
+                                    }
+                                )
                         self._current_job = None
                         self._cancel_event = None
                         self._active_file_lock = None
                         self._worker_thread = None
                         self._job_started_mono = None
+                    if history_snapshot is not None:
+                        try:
+                            _save_history(self.config.history_json_path, history_snapshot)
+                        except OSError as exc:
+                            logger.warning(
+                                "Failed saving job history to %s: %s",
+                                self.config.history_json_path,
+                                exc,
+                            )
 
     def cancel_active_job(self) -> tuple[int, dict[str, Any]]:
         with self._lock:
@@ -530,7 +672,11 @@ class WorkerRequestHandler(BaseHTTPRequestHandler):
             if not self._require_bearer_auth():
                 return
             try:
-                payload = onboarding.describe_devices(self.server.config)
+                payload = onboarding.describe_devices(
+                    self.server.config,
+                    active_device=self.server.manager.current_device_name(),
+                    last_jobs=self.server.manager.get_last_job_by_device(),
+                )
             except ConfigError as exc:
                 self._send_json(
                     HTTPStatus.INTERNAL_SERVER_ERROR,
@@ -538,6 +684,18 @@ class WorkerRequestHandler(BaseHTTPRequestHandler):
                 )
                 return
             self._send_json(HTTPStatus.OK, payload)
+            return
+
+        if path == "/api/job-log":
+            if not self._require_bearer_auth():
+                return
+            self._send_json(HTTPStatus.OK, self.server.manager.get_job_log())
+            return
+
+        if path == "/api/history":
+            if not self._require_bearer_auth():
+                return
+            self._send_json(HTTPStatus.OK, {"jobs": self.server.manager.get_history()})
             return
 
         if path == "/api/usb-devices":
