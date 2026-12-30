@@ -26,7 +26,6 @@ from iphone_backup_worker.config import (
     DeviceConfig,
     WorkerConfig,
     clamp_passcode_wait_timeout,
-    read_device_passcode,
     read_restic_password_file,
     validate_device_name,
 )
@@ -422,7 +421,7 @@ class BackupRunner:
         progress_callback: Callable[[float | None, str | None], None] | None = None,
         log_callback: Callable[[str], None] | None = None,
     ) -> JobResult:
-        """Run full pipeline: backup2 -> imessage-exporter atomic swap -> restic."""
+        """Run encrypted backup pipeline: backup2 -> restic (zero stored iOS password)."""
         started_at = utc_now_iso()
         start_mono = self._time_fn()
         hard_deadline = start_mono + max(1, self.config.job_hard_timeout)
@@ -460,7 +459,6 @@ class BackupRunner:
             )
             emit_log(f"Starting {'USB' if usb_mode else 'Wi-Fi'} backup for {device.name}")
             try:
-                password = read_device_passcode(self.config, device.name)
                 restic_pass_file = read_restic_password_file(self.config)
             except ConfigError as exc:
                 raise BackupJobError("config_error", str(exc), stage=current_stage) from exc
@@ -478,28 +476,13 @@ class BackupRunner:
                 log_callback=emit_log,
             )
 
-            set_stage("export")
-            report_progress(None, "Exporting iMessage HTML archive…")
-            emit_log("Starting iMessage HTML export")
-            backup_udid_dir = find_backup_udid_dir(latest_dir, udid=device.udid)
-            archive_dir = self._run_export_stage(
-                device_root=device_root,
-                backup_udid_dir=backup_udid_dir,
-                password=password,
-                job_id=job_id,
-                hard_deadline=hard_deadline,
-                cancel_event=cancel_event,
-                progress_callback=report_progress,
-                log_callback=emit_log,
-            )
-
             set_stage("restic")
             report_progress(None, "Checking restic repository…")
             emit_log("Starting restic snapshot")
             self._run_restic_stage(
                 device_root=device_root,
                 restic_pass_file=restic_pass_file,
-                targets=[latest_dir, archive_dir],
+                targets=[latest_dir],
                 hard_deadline=hard_deadline,
                 cancel_event=cancel_event,
                 progress_callback=report_progress,
@@ -561,13 +544,15 @@ class BackupRunner:
         device_name: str,
         job_id: str,
         cancel_event: threading.Event,
+        password: str,
+        output_dir: Path | None = None,
         with_restic: bool = False,
         udid: str | None = None,
         stage_callback: Callable[[str], None] | None = None,
         progress_callback: Callable[[float | None, str | None], None] | None = None,
         log_callback: Callable[[str], None] | None = None,
     ) -> JobResult:
-        """Run imessage-exporter atomic swap (and optional restic) on existing latest backup."""
+        """Run on-demand imessage-exporter using an ephemeral password (never stored)."""
         safe_name = validate_device_name(device_name)
         started_at = utc_now_iso()
         start_mono = self._time_fn()
@@ -591,25 +576,62 @@ class BackupRunner:
             set_stage("export")
             report_progress(None, "Exporting iMessage HTML archive…")
             emit_log(f"Starting iMessage HTML export for {safe_name}")
+            if not password or not password.rstrip("\r\n"):
+                raise BackupJobError(
+                    "config_error",
+                    "A non-empty iOS backup password is required for export.",
+                    stage="export",
+                )
+            effective_password = password.rstrip("\r\n")
             try:
-                password = read_device_passcode(self.config, safe_name)
                 restic_pass_file = read_restic_password_file(self.config) if with_restic else None
             except ConfigError as exc:
                 raise BackupJobError("config_error", str(exc), stage="export") from exc
 
             backup_udid_dir = find_backup_udid_dir(latest_dir, udid=udid)
-            archive_dir = self._run_export_stage(
-                device_root=device_root,
-                backup_udid_dir=backup_udid_dir,
-                password=password,
-                job_id=job_id,
-                hard_deadline=hard_deadline,
-                cancel_event=cancel_event,
-                progress_callback=report_progress,
-                log_callback=emit_log,
-            )
+            if output_dir is not None:
+                output_dir.mkdir(parents=True, exist_ok=True)
+                cmd = [
+                    "imessage-exporter",
+                    "-a",
+                    "iOS",
+                    "-p",
+                    str(backup_udid_dir),
+                    "-o",
+                    str(output_dir),
+                    "-f",
+                    "html",
+                    "-c",
+                    "full",
+                ]
+                self._run_imessage_exporter_pty(
+                    cmd=cmd,
+                    password=effective_password,
+                    hard_deadline=hard_deadline,
+                    cancel_event=cancel_event,
+                    progress_callback=report_progress,
+                    log_callback=emit_log,
+                )
+                if not any(output_dir.rglob("*.html")):
+                    raise BackupJobError(
+                        "export_failed",
+                        "imessage-exporter finished without producing any HTML output",
+                        stage="export",
+                    )
+                archive_dir = output_dir
+            else:
+                archive_dir = self._run_export_stage(
+                    device_root=device_root,
+                    backup_udid_dir=backup_udid_dir,
+                    password=effective_password,
+                    job_id=job_id,
+                    hard_deadline=hard_deadline,
+                    cancel_event=cancel_event,
+                    progress_callback=report_progress,
+                    log_callback=emit_log,
+                )
 
-            if with_restic and restic_pass_file is not None:
+            if with_restic and restic_pass_file is not None and output_dir is None:
                 set_stage("restic")
                 report_progress(None, "Checking restic repository…")
                 emit_log("Starting restic snapshot")
@@ -627,7 +649,10 @@ class BackupRunner:
             set_stage("cleanup")
             report_progress(None, "Finalizing permissions and backup size…")
             emit_log("Finalizing permissions and backup size")
-            chown_recursive(device_root, self.config.puid, self.config.pgid)
+            if output_dir is None:
+                chown_recursive(device_root, self.config.puid, self.config.pgid)
+            else:
+                chown_recursive(output_dir, self.config.puid, self.config.pgid)
             set_stage("done")
             return JobResult(
                 job_id=job_id,

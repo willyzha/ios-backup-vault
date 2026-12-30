@@ -1,14 +1,14 @@
 # iphone-backup-worker
 
-Automated encrypted iPhone/iPad backup, browsable iMessage HTML archive (`imessage-exporter`), and deduplicated `restic` snapshot worker designed for Unraid (`ditto`).
+Automated encrypted iPhone/iPad backup, zero-stored-password native Messages viewer, Restic snapshot time-travel, and guided USB restoration worker designed for Unraid (`ditto`).
 
 ## Features
 
+- **Zero-stored-password security model**: iOS backup passwords are **never** stored on disk and unencrypted `imessage-archive/` folders are no longer generated automatically during backups. On startup, the server removes any legacy `/config/secrets/*.pass` files (always preserving `restic.pass`) and legacy `<device>/imessage-archive*` directories.
 - **Encrypted restorable iOS backups** via `pymobiledevice3 backup2` over job-scoped Wi-Fi RemotePairing tunnels (torn down cleanly after every job so Unraid S3 sleep/resume leaves no stale sockets).
-- **Browsable iMessage archive** via `imessage-exporter` (`HTML` + attachments) with atomic directory swap and `PUID=99`/`PGID=100` ownership for Unraid SMB browsing.
-- **Deduplicated local snapshots** via `restic` (`--keep-daily 7 --keep-weekly 4 --keep-monthly 12 --keep-yearly 3`).
+- **Native Messages Viewer & Search** (Web UI **Messages** tab): unlocks `latest` or sparse Restic snapshots into an ephemeral `0700` session (30-min idle auto-lock + manual Lock), decodes `attributedBody`, resolves contacts from `AddressBook.sqlitedb`, lazily decrypts attachments in RAM with on-the-fly HEIC→JPEG transcoding, and offers an on-demand **Export HTML (.zip)** download.
+- **Restic Snapshot Time-Travel & Guided USB Restore** (Web UI **Restore** tab): deduplicated local snapshots (`--keep-daily 7 --keep-weekly 4 --keep-monthly 12 --keep-yearly 3`), full Restic staging under `<device>/restores/<short_id>/<udid>/` for Finder/Apple Devices over SMB, and guided USB restore (**Full** or iMazing-style selective **Messages / Contacts / Call History** with default-ON pre-restore safety backup).
 - **Sleep inhibition handoff** via `/var/run/sleep.wake.manager/inhibit` (`<unix_ts> iphone-backup`), preserving foreign inhibit tags and clearing on completion so `unraid-sleep-wake-manager` can sleep `ditto` normally.
-- **Zero plaintext secrets in CLI arguments or env vars**: backup passwords live in `0600 /config/secrets/<device>.pass` and are fed to `imessage-exporter` via PTY/stdin.
 
 ---
 
@@ -17,8 +17,8 @@ Automated encrypted iPhone/iPad backup, browsable iMessage HTML archive (`imessa
 Create a share on Unraid (for example `/mnt/user/backups`) with a `iphone` subdirectory (`/mnt/user/backups/iphone`):
 
 - **Access mode**: **SMB-only** browsing (set **Export: Yes**, **Security: Private** or **Secure** with read-only or trusted-user SMB credentials).
-- **Parity / Storage**: **Local Unraid array parity only**. Do not configure automatic off-site cloud sync of the unencrypted `imessage-archive` directory; keep backups and `/config/secrets/*.pass` local to Unraid.
-- **Permissions**: The container applies `PUID=99` (`nobody`) and `PGID=100` (`users`) to `/mnt/user/backups/iphone/<device>` after each run so SMB clients can browse `imessage-archive/index.html` cleanly.
+- **Parity / Storage**: **Local Unraid array parity only**. Keep `/config/secrets/restic.pass` local to Unraid.
+- **Permissions**: The container applies `PUID=99` (`nobody`) and `PGID=100` (`users`) to `/mnt/user/backups/iphone/<device>` after each backup or snapshot staging run so Finder / Apple Devices can access staged `restores/<short_id>/<udid>/` folders cleanly over SMB.
 
 ---
 
@@ -87,17 +87,17 @@ Perform this once per iPhone/iPad while physically connected to Unraid via USB:
    ```bash
    docker exec -it iphone-backup-worker bash -c 'umask 077 && read -r -s -p "Restic password: " p && printf "\n" && printf "%s\n" "$p" > /config/secrets/restic.pass'
    ```
-4. **Enable encrypted backups on the device** (saves `0600 /config/secrets/<device>.pass`):
+4. **Enable encrypted backups on the device** (zero-stored-password — password is **not** saved on disk):
    ```bash
    docker exec -it iphone-backup-worker iphone-backup enable-encryption --name willy-iphone
    ```
-   Follow the prompt to enter a backup encryption password (and unlock the iPhone if prompted).
-5. **Run the initial full backup + iMessage export + restic snapshot over USB**:
+   Follow the prompt to enter a backup encryption password (and unlock the iPhone if prompted), and store that password safely in your password manager.
+5. **Run the initial full encrypted backup + restic snapshot over USB**:
    ```bash
    docker exec -it iphone-backup-worker iphone-backup usb-backup --name willy-iphone
    ```
 6. **Verify outputs**:
-   - Open `\\ditto\backups\iphone\willy-iphone\imessage-archive\index.html` over SMB to confirm your conversations and attachments render properly.
+   - Open the Web UI **Messages** tab, enter your iOS backup password to unlock ephemerally, and confirm conversations, search, and attachments (with HEIC→JPEG transcoding) load cleanly.
    - Verify the restic snapshot:
      ```bash
      docker exec -it iphone-backup-worker restic -r /mnt/user/backups/iphone/willy-iphone/restic-repo --password-file /config/secrets/restic.pass snapshots
@@ -107,14 +107,14 @@ Perform this once per iPhone/iPad while physically connected to Unraid via USB:
 
 ## 5. Safe iCloud Messages Disable Checklist
 
-Only disable **Messages in iCloud** on an iPhone/iPad **after** verifying that local encrypted backups and `imessage-exporter` archives are complete and restorable:
+Only disable **Messages in iCloud** on an iPhone/iPad **after** verifying that local encrypted backups are complete, viewable, and restorable:
 
 - [ ] Initial `iphone-backup usb-backup --name <device>` succeeded cleanly.
-- [ ] Opened `\\ditto\backups\iphone\<device>\imessage-archive\index.html` via SMB and verified recent threads, historical conversations, and photo/video attachments.
+- [ ] Unlocked the **Messages** tab in the Web UI and verified recent threads, historical conversations, and photo/video attachments.
 - [ ] Verified `restic -r /mnt/user/backups/iphone/<device>/restic-repo --password-file /config/secrets/restic.pass check` passes with zero errors.
 - [ ] Confirmed at least one automated Wi-Fi backup run succeeded via the Raspberry Pi coordinator (unlocking the phone when prompted, or triggering via `POST /trigger?device=<device>&force=true`).
-- [ ] Tested restoring a sample file or directory from `restic-repo` into a temporary path to confirm `/config/secrets/restic.pass` works.
-- [ ] Stored copies of `/config/secrets/restic.pass` and `/config/secrets/<device>.pass` in your password manager.
+- [ ] Tested staging or sparse-unlocking a snapshot from `restic-repo` to confirm `/config/secrets/restic.pass` works.
+- [ ] Stored copies of `/config/secrets/restic.pass` and your iOS backup encryption password in your password manager.
 - [ ] On the iPhone/iPad: **Settings -> [Your Name] -> iCloud -> Saved to iCloud -> Messages** -> turn off **Use on this iPhone** -> choose **Disable and Download Messages** so full message history remains locally on the device.
 
 ---
@@ -126,25 +126,34 @@ Only disable **Messages in iCloud** on an iPhone/iPad **after** verifying that l
 - `iphone-backup pair --name <device> [--ip <ip>]`
 - `iphone-backup enable-encryption --name <device>`
 - `iphone-backup usb-backup --name <device>`
-- `iphone-backup export-only --name <device> [--with-restic]`
+- `iphone-backup export-only --name <device> [--output-dir <dir>] [--with-restic]` (prompts interactively for the iOS backup password)
 
 ### Local Web UI (`http://<unraid-ip>:9872/`)
-Open `http://192.168.1.10:9872/` in a browser. By default the container runs with `BYPASS_LOCAL_AUTH=true`, so requests from private LAN/loopback subnets (e.g. `192.168.1.0/24`) open the Web UI directly with no password prompt. Set `BYPASS_LOCAL_AUTH=false` to require `WORKER_AUTH_TOKEN` on every Web UI and API request (stored only in `sessionStorage` and sent via `Authorization: Bearer`). From the UI you can:
-- Set the one-time `restic` repository passphrase (`0600 /config/secrets/restic.pass`).
-- Scan USB-connected iPhones/iPads and pair + enable Wi-Fi RemotePairing (`/api/usb-devices`, `/api/pair`).
-- Save per-device encryption passwords and enable encrypted backups (`/api/enable-encryption`).
-- Edit static LAN IPs, trigger **USB Backup**, **Wi-Fi Backup**, or **Export HTML**, remove devices from the registry (keeping backup files on disk), and copy ready-made `kir-pi` / `dhcp.nix` snippets.
+Open `http://192.168.1.10:9872/` in a browser (5 tabs: **Dashboard**, **Messages**, **Restore**, **Pair & Setup**, **Settings**). By default the container runs with `BYPASS_LOCAL_AUTH=true`, so requests from private LAN/loopback subnets (e.g. `192.168.1.0/24`) open the Web UI directly with no worker token prompt. Set `BYPASS_LOCAL_AUTH=false` to require `WORKER_AUTH_TOKEN` on every Web UI and API request. From the UI you can:
+- Monitor live backup/staging/restore progress, logs, and history on **Dashboard**.
+- Unlock `latest` or sparse Restic snapshots ephemerally in **Messages** (30-min idle auto-lock, contact resolution, search, HEIC→JPEG inline photos, video/audio playback, on-demand **Export HTML (.zip)**).
+- Stage full Restic snapshots for Finder / Apple Devices over SMB or run a guided USB restore (**Full** or iMazing-style selective **Messages / Contacts / Call History**) in **Restore**.
+- Scan USB-connected iPhones/iPads, pair + enable Wi-Fi RemotePairing, and enable encryption in **Pair & Setup**.
+- Edit static LAN IPs, remove devices from the registry (keeping backup files on disk), configure `/config/secrets/restic.pass`, and copy `kir-pi` / `dhcp.nix` snippets in **Settings**.
 
 ### HTTP API (`0.0.0.0:9872`)
 - `GET /` (unauthenticated static UI shell; zero secrets embedded)
 - `GET /health` (unauthenticated) -> `200 {"status": "ok"}`
 - `GET /status` (`Authorization: Bearer <WORKER_AUTH_TOKEN>`) -> worker & job state
-- `GET /api/devices` (Bearer) -> non-secret device readiness & backup size summary
+- `GET /api/devices` (Bearer) -> non-secret device readiness (`encryption_enabled`) & backup size summary
 - `GET /api/usb-devices` (Bearer) -> attached USB/usbmux iOS devices
 - `POST /api/restic-password` (Bearer, `{"password": "...", "overwrite": false}`) -> saves `0600` restic password
 - `POST /api/pair` (Bearer, `{"name": "...", "ip": "...", "udid": "..."}`) -> USB pair + Wi-Fi enable + hot-reload
-- `POST /api/enable-encryption` (Bearer, `{"name": "...", "password": "...", "overwrite": false}`) -> saves `0600` backup password + enables encryption
+- `POST /api/enable-encryption` (Bearer, `{"name": "...", "password": "..."}`) -> enables encryption over USB without storing password
 - `POST /api/devices/update-ip` (Bearer, `{"name": "...", "ip": "..."}`) -> updates device LAN IP
 - `DELETE /api/devices/<name>` (Bearer) -> unregisters device (preserves backup files)
-- `POST /backup` (`Authorization: Bearer <WORKER_AUTH_TOKEN>`, JSON `{"device": "...", "usb_mode": false, "export_only": false, "with_restic": false}`) -> `202` / `404` / `409`
-- `POST /cancel` (`Authorization: Bearer <WORKER_AUTH_TOKEN>`) -> `202` / `200`
+- `POST /backup` (Bearer, `{"device": "...", "usb_mode": false}`) -> `202` / `404` / `409`
+- `POST /cancel` (Bearer) -> `202` / `200`
+- `POST /api/messages/unlock` (Bearer, `{"device": "...", "snapshot_id": "latest", "password": "..."}`) -> ephemeral `session_id`
+- `POST /api/messages/lock` (Bearer, `X-Messages-Session`) -> wipes temp decrypted DB immediately
+- `GET /api/messages/chats` / `GET /api/messages/chats/<id>` / `GET /api/messages/search` (Bearer + `X-Messages-Session`)
+- `GET /api/messages/attachments/<id>` (Bearer + `X-Messages-Session` or `?session=`, optional `&download=1`, supports HTTP `Range`)
+- `POST /api/messages/export-zip` (Bearer + `X-Messages-Session`) -> streams zipped HTML export & deletes temp dir immediately
+- `GET /api/devices/<name>/snapshots` / `GET /api/devices/<name>/restores` (Bearer)
+- `POST /api/devices/<name>/restores/stage` (`{"snapshot_id": "..."}`) / `DELETE /api/devices/<name>/restores/<stage_id>` (Bearer)
+- `POST /api/restore` (Bearer, `{"device": "...", "confirm_device": "...", "snapshot_id": "latest", "mode": "full", "password": "...", "safety_backup": true}`) -> `202` / `400` / `409`

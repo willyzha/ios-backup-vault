@@ -8,6 +8,8 @@ import ipaddress
 import json
 import logging
 import os
+import re
+import shutil
 import signal
 import threading
 import time
@@ -18,15 +20,16 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, TypeVar
-from urllib.parse import unquote
+from urllib.parse import parse_qs, unquote, urlparse
 
-from iphone_backup_worker import onboarding
+from iphone_backup_worker import messages, onboarding, restore
 from iphone_backup_worker.config import (
     ConfigError,
     DeviceConfig,
     JobFileLock,
     WorkerConfig,
     clamp_passcode_wait_timeout,
+    cleanup_legacy_plaintext,
     validate_device_name,
 )
 from iphone_backup_worker.inhibit import SleepInhibitManager
@@ -378,12 +381,304 @@ class JobManager:
             "device": device.name,
         }
 
+    def start_stage_snapshot(self, device_name: str, snapshot_id: str) -> dict[str, str]:
+        try:
+            safe_name = validate_device_name(device_name)
+            clean_snap = restore.validate_snapshot_id(snapshot_id)
+        except ValueError as exc:
+            raise InvalidRequestError(str(exc)) from exc
+
+        with self._lock:
+            onboarding.reload_devices_from_disk(self.config)
+            device = self.config.devices.get(safe_name)
+        if device is None:
+            raise UnknownDeviceError(safe_name)
+
+        with self._lock:
+            if self._current_job is not None:
+                raise JobConflictError(self._current_job.device, self._current_job.job_id)
+            if self._onboarding_active is not None:
+                raise JobConflictError(None, self._onboarding_active)
+
+            file_lock = JobFileLock(self.config.job_lock_path)
+            if not file_lock.acquire():
+                holder = file_lock.read_metadata()
+                raise JobConflictError(holder.get("device"), holder.get("job_id"))
+
+            job_id = make_job_id(device.name)
+            file_lock.write_metadata(
+                {
+                    "holder": "stage-snapshot",
+                    "device": device.name,
+                    "job_id": job_id,
+                    "pid": str(os.getpid()),
+                }
+            )
+            cancel_event = threading.Event()
+            self._cancel_event = cancel_event
+            self._active_file_lock = file_lock
+            self._job_started_mono = time.monotonic()
+            self._job_logs.clear()
+            self._job_log_id = job_id
+            self._job_logs.append(
+                {
+                    "ts": utc_now_iso(),
+                    "stage": "stage",
+                    "line": (
+                        f"Queued Finder/Apple Devices staging for {device.name} ({clean_snap[:8]})"
+                    ),
+                }
+            )
+            self._current_job = JobResult(
+                job_id=job_id,
+                device=device.name,
+                status="running",
+                error_code=None,
+                error_message=None,
+                started_at=utc_now_iso(),
+                finished_at=None,
+                duration_seconds=0,
+                stage="stage",
+                backup_bytes=None,
+                export_messages_count=None,
+                progress_percent=None,
+                progress_detail=f"Staging snapshot {clean_snap[:8]}…",
+            )
+            thread = threading.Thread(
+                target=self._run_custom_job_thread,
+                args=(
+                    device,
+                    job_id,
+                    file_lock,
+                    False,
+                    lambda: restore.stage_snapshot_for_finder(
+                        config=self.config,
+                        device=device,
+                        snapshot_id=clean_snap,
+                        job_id=job_id,
+                        cancel_event=cancel_event,
+                        stage_callback=lambda st: self._update_stage(job_id, st),
+                        progress_callback=lambda pct, detail: self._update_progress(
+                            job_id, pct, detail
+                        ),
+                        log_callback=lambda line: self._append_job_log(job_id, line),
+                    ),
+                ),
+                name=f"stage-job-{job_id}",
+                daemon=True,
+            )
+            self._worker_thread = thread
+            thread.start()
+
+        return {"status": "accepted", "job_id": job_id, "device": device.name}
+
+    def start_restore(
+        self,
+        device_name: str,
+        snapshot_id: str,
+        mode: str,
+        password: str,
+        safety_backup: bool = True,
+    ) -> dict[str, str]:
+        try:
+            safe_name = validate_device_name(device_name)
+        except ValueError as exc:
+            raise InvalidRequestError(str(exc)) from exc
+        if mode not in restore.RESTORE_MODES:
+            raise InvalidRequestError(
+                f"Invalid restore mode {mode!r}; expected one of {restore.RESTORE_MODES}"
+            )
+        if not isinstance(password, str) or not password.rstrip("\r\n"):
+            raise InvalidRequestError("A non-empty iOS backup password is required.")
+        clean_snap = (snapshot_id or "latest").strip() or "latest"
+        if clean_snap != "latest":
+            try:
+                clean_snap = restore.validate_snapshot_id(clean_snap)
+            except ValueError as exc:
+                raise InvalidRequestError(str(exc)) from exc
+
+        with self._lock:
+            onboarding.reload_devices_from_disk(self.config)
+            device = self.config.devices.get(safe_name)
+        if device is None:
+            raise UnknownDeviceError(safe_name)
+
+        with self._lock:
+            if self._current_job is not None:
+                raise JobConflictError(self._current_job.device, self._current_job.job_id)
+            if self._onboarding_active is not None:
+                raise JobConflictError(None, self._onboarding_active)
+
+            file_lock = JobFileLock(self.config.job_lock_path)
+            if not file_lock.acquire():
+                holder = file_lock.read_metadata()
+                raise JobConflictError(holder.get("device"), holder.get("job_id"))
+
+            job_id = make_job_id(device.name)
+            file_lock.write_metadata(
+                {
+                    "holder": "restore",
+                    "device": device.name,
+                    "job_id": job_id,
+                    "pid": str(os.getpid()),
+                }
+            )
+            initial_stage = "safety_backup" if safety_backup else "prepare"
+            initial_detail = (
+                "Running pre-restore USB safety backup…"
+                if safety_backup
+                else f"Preparing {mode} USB restore…"
+            )
+            cancel_event = threading.Event()
+            self._cancel_event = cancel_event
+            self._active_file_lock = file_lock
+            self._job_started_mono = time.monotonic()
+            self._job_logs.clear()
+            self._job_log_id = job_id
+            self._job_logs.append(
+                {
+                    "ts": utc_now_iso(),
+                    "stage": initial_stage,
+                    "line": f"Queued {mode} USB restore for {device.name} from '{clean_snap}'",
+                }
+            )
+            self._current_job = JobResult(
+                job_id=job_id,
+                device=device.name,
+                status="running",
+                error_code=None,
+                error_message=None,
+                started_at=utc_now_iso(),
+                finished_at=None,
+                duration_seconds=0,
+                stage=initial_stage,
+                backup_bytes=None,
+                export_messages_count=None,
+                progress_percent=None,
+                progress_detail=initial_detail,
+            )
+            thread = threading.Thread(
+                target=self._run_custom_job_thread,
+                args=(
+                    device,
+                    job_id,
+                    file_lock,
+                    False,
+                    lambda: restore.run_usb_restore_job(
+                        config=self.config,
+                        device=device,
+                        job_id=job_id,
+                        snapshot_id=clean_snap,
+                        mode=mode,
+                        password=password,
+                        safety_backup=safety_backup,
+                        cancel_event=cancel_event,
+                        stage_callback=lambda st: self._update_stage(job_id, st),
+                        progress_callback=lambda pct, detail: self._update_progress(
+                            job_id, pct, detail
+                        ),
+                        log_callback=lambda line: self._append_job_log(job_id, line),
+                    ),
+                ),
+                name=f"restore-job-{job_id}",
+                daemon=True,
+            )
+            self._worker_thread = thread
+            thread.start()
+
+        return {"status": "accepted", "job_id": job_id, "device": device.name}
+
+    def _run_custom_job_thread(
+        self,
+        device: DeviceConfig,
+        job_id: str,
+        file_lock: JobFileLock,
+        update_size_cache: bool,
+        fn: Callable[[], JobResult],
+    ) -> None:
+        result: JobResult | None = None
+        try:
+            self.inhibit_manager.acquire()
+            result = fn()
+        except Exception as exc:
+            logger.exception("Unhandled error in worker thread for %s", job_id)
+            with self._lock:
+                started_at = self._current_job.started_at if self._current_job else utc_now_iso()
+            result = JobResult(
+                job_id=job_id,
+                device=device.name,
+                status="failed",
+                error_code="job_failed",
+                error_message=str(exc),
+                started_at=started_at,
+                finished_at=utc_now_iso(),
+                duration_seconds=0,
+                stage="cleanup",
+                backup_bytes=None,
+                export_messages_count=None,
+            )
+        finally:
+            if update_size_cache:
+                try:
+                    dev_latest = self.config.device_backup_root(device.name) / "latest"
+                    if result is not None and result.backup_bytes is not None:
+                        onboarding.set_device_size_cache(dev_latest, result.backup_bytes)
+                    else:
+                        onboarding.invalidate_device_size_cache(dev_latest)
+                except Exception:
+                    pass
+            try:
+                self.inhibit_manager.release()
+            finally:
+                try:
+                    file_lock.release()
+                finally:
+                    history_snapshot: list[dict[str, Any]] | None = None
+                    with self._lock:
+                        if result is not None:
+                            self._last_job = result
+                            self._history = [result.to_dict(), *self._history][
+                                :_MAX_HISTORY_ENTRIES
+                            ]
+                            history_snapshot = [dict(item) for item in self._history]
+                            if self._job_log_id == job_id:
+                                summary = f"Job {result.status}"
+                                if result.error_code:
+                                    summary += f" ({result.error_code})"
+                                if result.error_message:
+                                    summary += f": {result.error_message}"
+                                self._job_logs.append(
+                                    {
+                                        "ts": utc_now_iso(),
+                                        "stage": result.stage,
+                                        "line": summary[:300],
+                                    }
+                                )
+                        self._current_job = None
+                        self._cancel_event = None
+                        self._active_file_lock = None
+                        self._worker_thread = None
+                        self._job_started_mono = None
+                    if history_snapshot is not None:
+                        try:
+                            _save_history(self.config.history_json_path, history_snapshot)
+                        except OSError as exc:
+                            logger.warning(
+                                "Failed saving job history to %s: %s",
+                                self.config.history_json_path,
+                                exc,
+                            )
+
     def _update_stage(self, job_id: str, stage: str) -> None:
         stage_defaults = {
             "tunnel": "Connecting to device over Wi-Fi…",
             "backup": "Backing up device…",
             "export": "Exporting iMessage HTML archive…",
             "restic": "Creating restic snapshot…",
+            "stage": "Staging Restic snapshot…",
+            "safety_backup": "Running pre-restore USB safety backup…",
+            "prepare": "Preparing restore data…",
+            "restore": "Restoring over USB — do not unplug device…",
             "cleanup": "Finalizing backup and permissions…",
             "done": "Completed",
         }
@@ -558,7 +853,7 @@ class JobManager:
 
 
 class WorkerHTTPServer(ThreadingHTTPServer):
-    """ThreadingHTTPServer holding WorkerConfig and JobManager."""
+    """ThreadingHTTPServer holding WorkerConfig, JobManager, and MessageSessionManager."""
 
     allow_reuse_address = True
     daemon_threads = True
@@ -568,9 +863,11 @@ class WorkerHTTPServer(ThreadingHTTPServer):
         server_address: tuple[str, int],
         config: WorkerConfig,
         manager: JobManager,
+        message_sessions: messages.MessageSessionManager | None = None,
     ) -> None:
         self.config = config
         self.manager = manager
+        self.message_sessions = message_sessions or messages.MessageSessionManager()
         super().__init__(server_address, WorkerRequestHandler)
 
 
@@ -607,6 +904,92 @@ class WorkerRequestHandler(BaseHTTPRequestHandler):
             self.wfile.write(body)
         except BrokenPipeError:
             pass
+
+    @staticmethod
+    def _safe_disposition_name(filename: str) -> str:
+        base = Path(filename or "download").name
+        return re.sub(r'[\r\n"\\]+', "_", base) or "download"
+
+    def _send_bytes(
+        self,
+        status: int,
+        data: bytes,
+        content_type: str,
+        filename: str | None = None,
+        download: bool = False,
+    ) -> None:
+        total = len(data)
+        start = 0
+        end = total - 1
+        out_status = status
+        range_header = self.headers.get("Range")
+        if range_header and total > 0 and status == HTTPStatus.OK:
+            match = re.fullmatch(r"bytes=(\d*)-(\d*)", range_header.strip())
+            if match:
+                raw_start, raw_end = match.group(1), match.group(2)
+                if raw_start and raw_end:
+                    start = int(raw_start)
+                    end = min(total - 1, int(raw_end))
+                elif raw_start:
+                    start = int(raw_start)
+                    end = total - 1
+                elif raw_end:
+                    suffix = int(raw_end)
+                    start = max(0, total - suffix)
+                    end = total - 1
+                if start >= total or start > end:
+                    try:
+                        self.send_response(HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
+                        self.send_header("Content-Range", f"bytes */{total}")
+                        self.send_header("Content-Length", "0")
+                        self.send_header("Connection", "close")
+                        self.end_headers()
+                    except BrokenPipeError:
+                        pass
+                    return
+                out_status = HTTPStatus.PARTIAL_CONTENT
+
+        slice_bytes = data[start : end + 1] if total > 0 else b""
+        try:
+            self.send_response(out_status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Accept-Ranges", "bytes")
+            if out_status == HTTPStatus.PARTIAL_CONTENT:
+                self.send_header("Content-Range", f"bytes {start}-{end}/{total}")
+            if filename:
+                disp = "attachment" if download else "inline"
+                safe_name = self._safe_disposition_name(filename)
+                self.send_header("Content-Disposition", f'{disp}; filename="{safe_name}"')
+            self.send_header("Content-Length", str(len(slice_bytes)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(slice_bytes)
+        except BrokenPipeError:
+            pass
+
+    def _send_file_download(self, file_path: Path, content_type: str, filename: str) -> None:
+        size = file_path.stat().st_size
+        safe_name = self._safe_disposition_name(filename)
+        try:
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Disposition", f'attachment; filename="{safe_name}"')
+            self.send_header("Content-Length", str(size))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            with file_path.open("rb") as fh:
+                shutil.copyfileobj(fh, self.wfile, length=65536)
+        except BrokenPipeError:
+            pass
+
+    def _extract_messages_session(self, qs: dict[str, list[str]]) -> str:
+        header = self.headers.get("X-Messages-Session", "").strip()
+        if header:
+            return header
+        vals = qs.get("session") or []
+        return vals[0].strip() if vals else ""
 
     def _is_local_bypass_allowed(self) -> bool:
         if not self.server.config.bypass_local_auth:
@@ -656,7 +1039,9 @@ class WorkerRequestHandler(BaseHTTPRequestHandler):
         return data
 
     def do_GET(self) -> None:
-        path = self.path.split("?", 1)[0]
+        parsed = urlparse(self.path)
+        path = parsed.path
+        qs = parse_qs(parsed.query)
         if path in ("/", "/index.html"):
             self._send_html(HTTPStatus.OK, render_index_html())
             return
@@ -714,10 +1099,198 @@ class WorkerRequestHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.OK, {"devices": onboarding.list_usb_devices()})
             return
 
+        if path == "/api/messages/chats":
+            if not self._require_bearer_auth():
+                return
+            sid = self._extract_messages_session(qs)
+            q = (qs.get("q") or [""])[0]
+            try:
+                payload = self.server.message_sessions.list_chats(sid, query=q)
+            except messages.SessionNotFoundError as exc:
+                self._send_json(
+                    HTTPStatus.UNAUTHORIZED,
+                    {"error": "session_locked", "message": str(exc)},
+                )
+                return
+            self._send_json(HTTPStatus.OK, payload)
+            return
+
+        if path.startswith("/api/messages/chats/"):
+            if not self._require_bearer_auth():
+                return
+            sid = self._extract_messages_session(qs)
+            raw_id = unquote(path[len("/api/messages/chats/") :])
+            try:
+                chat_id = int(raw_id)
+                limit = int((qs.get("limit") or ["80"])[0])
+                raw_before = (qs.get("before_id") or [""])[0].strip()
+                before_id = int(raw_before) if raw_before else None
+            except ValueError:
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {"error": "invalid_request", "message": "Invalid chat_id or pagination param"},
+                )
+                return
+            try:
+                payload = self.server.message_sessions.get_chat_messages(
+                    sid, chat_id=chat_id, limit=limit, before_id=before_id
+                )
+            except messages.SessionNotFoundError as exc:
+                self._send_json(
+                    HTTPStatus.UNAUTHORIZED,
+                    {"error": "session_locked", "message": str(exc)},
+                )
+                return
+            except KeyError:
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": "not_found"})
+                return
+            self._send_json(HTTPStatus.OK, payload)
+            return
+
+        if path == "/api/messages/search":
+            if not self._require_bearer_auth():
+                return
+            sid = self._extract_messages_session(qs)
+            q = (qs.get("q") or [""])[0]
+            try:
+                limit = int((qs.get("limit") or ["50"])[0])
+            except ValueError:
+                limit = 50
+            try:
+                payload = self.server.message_sessions.search_messages(sid, query=q, limit=limit)
+            except messages.SessionNotFoundError as exc:
+                self._send_json(
+                    HTTPStatus.UNAUTHORIZED,
+                    {"error": "session_locked", "message": str(exc)},
+                )
+                return
+            self._send_json(HTTPStatus.OK, payload)
+            return
+
+        if path.startswith("/api/messages/attachments/"):
+            if not self._require_bearer_auth():
+                return
+            sid = self._extract_messages_session(qs)
+            raw_att = unquote(path[len("/api/messages/attachments/") :])
+            try:
+                att_id = int(raw_att)
+            except ValueError:
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {"error": "invalid_request", "message": "Invalid attachment_id"},
+                )
+                return
+            download = (qs.get("download") or ["0"])[0].lower() in ("1", "true", "yes")
+            try:
+                data, ctype, fname = self.server.message_sessions.read_attachment(
+                    self.server.config, sid, attachment_id=att_id, download=download
+                )
+            except messages.SessionNotFoundError as exc:
+                self._send_json(
+                    HTTPStatus.UNAUTHORIZED,
+                    {"error": "session_locked", "message": str(exc)},
+                )
+                return
+            except (KeyError, FileNotFoundError) as exc:
+                self._send_json(
+                    HTTPStatus.NOT_FOUND,
+                    {"error": "not_found", "message": str(exc)},
+                )
+                return
+            except Exception as exc:
+                self._send_json(
+                    HTTPStatus.INTERNAL_SERVER_ERROR,
+                    {"error": "attachment_error", "message": str(exc)},
+                )
+                return
+            self._send_bytes(
+                HTTPStatus.OK, data, content_type=ctype, filename=fname, download=download
+            )
+            return
+
+        snap_match = re.fullmatch(r"/api/devices/([^/]+)/snapshots", path)
+        if snap_match:
+            if not self._require_bearer_auth():
+                return
+            try:
+                safe_name = validate_device_name(unquote(snap_match.group(1)))
+            except ValueError as exc:
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {"error": "invalid_request", "message": str(exc)},
+                )
+                return
+            if safe_name not in self.server.config.devices:
+                self._send_json(
+                    HTTPStatus.NOT_FOUND,
+                    {"error": "unknown_device", "device": safe_name},
+                )
+                return
+            try:
+                snaps = restore.list_restic_snapshots(self.server.config, safe_name)
+            except (ConfigError, restore.RestoreError) as exc:
+                self._send_json(
+                    HTTPStatus.UNPROCESSABLE_ENTITY,
+                    {"error": "restic_error", "message": str(exc)},
+                )
+                return
+            self._send_json(HTTPStatus.OK, {"device": safe_name, "snapshots": snaps})
+            return
+
+        restores_match = re.fullmatch(r"/api/devices/([^/]+)/restores", path)
+        if restores_match:
+            if not self._require_bearer_auth():
+                return
+            try:
+                safe_name = validate_device_name(unquote(restores_match.group(1)))
+            except ValueError as exc:
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {"error": "invalid_request", "message": str(exc)},
+                )
+                return
+            if safe_name not in self.server.config.devices:
+                self._send_json(
+                    HTTPStatus.NOT_FOUND,
+                    {"error": "unknown_device", "device": safe_name},
+                )
+                return
+            staged = restore.list_staged_restores(self.server.config, safe_name)
+            self._send_json(HTTPStatus.OK, {"device": safe_name, "restores": staged})
+            return
+
         self._send_json(HTTPStatus.NOT_FOUND, {"error": "not_found"})
 
     def do_DELETE(self) -> None:
         path = self.path.split("?", 1)[0]
+
+        staged_del_match = re.fullmatch(r"/api/devices/([^/]+)/restores/([^/]+)", path)
+        if staged_del_match:
+            if not self._require_bearer_auth():
+                return
+            try:
+                safe_name = validate_device_name(unquote(staged_del_match.group(1)))
+                safe_stage = restore.validate_stage_id(unquote(staged_del_match.group(2)))
+            except ValueError as exc:
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {"error": "invalid_request", "message": str(exc)},
+                )
+                return
+            try:
+                removed = restore.delete_staged_restore(self.server.config, safe_name, safe_stage)
+            except ValueError as exc:
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {"error": "invalid_request", "message": str(exc)},
+                )
+                return
+            if not removed:
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": "not_found"})
+                return
+            self._send_json(HTTPStatus.OK, {"deleted": safe_stage, "device": safe_name})
+            return
+
         prefix = "/api/devices/"
         if not path.startswith(prefix):
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "not_found"})
@@ -931,8 +1504,183 @@ class WorkerRequestHandler(BaseHTTPRequestHandler):
                 },
             )
 
+    def _handle_messages_unlock(self) -> None:
+        try:
+            body = self._read_json_body()
+            device = body.get("device")
+            password = body.get("password")
+            snapshot_id = body.get("snapshot_id", "latest")
+            if not isinstance(device, str):
+                raise InvalidRequestError("Missing or non-string 'device' field")
+            if not isinstance(password, str) or not password.rstrip("\r\n"):
+                raise InvalidRequestError("Missing or empty 'password' field")
+            if not isinstance(snapshot_id, str):
+                raise InvalidRequestError("'snapshot_id' field must be a string")
+
+            onboarding.reload_devices_from_disk(self.server.config)
+            payload = self.server.message_sessions.unlock(
+                config=self.server.config,
+                device_name=device,
+                password=password,
+                snapshot_id=snapshot_id,
+            )
+            self._send_json(HTTPStatus.OK, payload)
+        except (InvalidRequestError, ValueError) as exc:
+            if isinstance(exc, messages.InvalidPasswordError):
+                self._send_json(
+                    HTTPStatus.UNAUTHORIZED,
+                    {"error": "invalid_password", "message": str(exc)},
+                )
+            else:
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {"error": "invalid_request", "message": str(exc)},
+                )
+        except KeyError as exc:
+            self._send_json(
+                HTTPStatus.NOT_FOUND,
+                {"error": "unknown_device", "device": str(exc.args[0])},
+            )
+        except (ConfigError, messages.ArchiveError) as exc:
+            self._send_json(
+                HTTPStatus.UNPROCESSABLE_ENTITY,
+                {"error": "archive_error", "message": str(exc)},
+            )
+
+    def _handle_messages_lock(self) -> None:
+        sid = self.headers.get("X-Messages-Session", "").strip()
+        if not sid:
+            try:
+                body = self._read_json_body()
+                raw = body.get("session_id")
+                if isinstance(raw, str):
+                    sid = raw.strip()
+            except InvalidRequestError:
+                pass
+        locked = self.server.message_sessions.lock(sid) if sid else False
+        self._send_json(HTTPStatus.OK, {"status": "locked", "removed": locked})
+
+    def _handle_messages_export_zip(self) -> None:
+        sid = self.headers.get("X-Messages-Session", "").strip()
+        cleanup_dir: Path | None = None
+        try:
+            zip_path, cleanup_dir, download_name = self.server.message_sessions.build_html_zip(
+                self.server.config, sid
+            )
+            self._send_file_download(zip_path, "application/zip", download_name)
+        except messages.SessionNotFoundError as exc:
+            self._send_json(
+                HTTPStatus.UNAUTHORIZED,
+                {"error": "session_locked", "message": str(exc)},
+            )
+        except messages.ArchiveError as exc:
+            self._send_json(
+                HTTPStatus.UNPROCESSABLE_ENTITY,
+                {"error": "export_failed", "message": str(exc)},
+            )
+        except Exception as exc:
+            self._send_json(
+                HTTPStatus.INTERNAL_SERVER_ERROR,
+                {"error": "export_failed", "message": str(exc)},
+            )
+        finally:
+            if cleanup_dir is not None:
+                shutil.rmtree(cleanup_dir, ignore_errors=True)
+
+    def _handle_stage_snapshot(self, device_name: str) -> None:
+        try:
+            body = self._read_json_body()
+            snapshot_id = body.get("snapshot_id")
+            if not isinstance(snapshot_id, str) or not snapshot_id.strip():
+                raise InvalidRequestError("Missing or empty 'snapshot_id' field")
+            payload = self.server.manager.start_stage_snapshot(
+                device_name=device_name,
+                snapshot_id=snapshot_id.strip(),
+            )
+            self._send_json(HTTPStatus.ACCEPTED, payload)
+        except InvalidRequestError as exc:
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"error": "invalid_request", "message": str(exc)},
+            )
+        except UnknownDeviceError as exc:
+            self._send_json(
+                HTTPStatus.NOT_FOUND,
+                {"error": "unknown_device", "device": exc.args[0]},
+            )
+        except JobConflictError as exc:
+            self._send_json(
+                HTTPStatus.CONFLICT,
+                {
+                    "error": "job_already_running",
+                    "current_device": exc.current_device,
+                    "job_id": exc.job_id,
+                },
+            )
+
+    def _handle_restore(self) -> None:
+        try:
+            body = self._read_json_body()
+            device = body.get("device")
+            confirm_device = body.get("confirm_device")
+            password = body.get("password")
+            snapshot_id = body.get("snapshot_id", "latest")
+            mode = body.get("mode", "full")
+            safety_backup = body.get("safety_backup", True)
+
+            if not isinstance(device, str) or not device.strip():
+                raise InvalidRequestError("Missing or non-string 'device' field")
+            if not isinstance(confirm_device, str) or confirm_device.strip() != device.strip():
+                raise InvalidRequestError(
+                    "Confirmation mismatch: type the exact device name in 'confirm_device'."
+                )
+            if not isinstance(password, str) or not password.rstrip("\r\n"):
+                raise InvalidRequestError("Missing or empty 'password' field")
+            if not isinstance(snapshot_id, str):
+                raise InvalidRequestError("'snapshot_id' field must be a string")
+            if not isinstance(mode, str):
+                raise InvalidRequestError("'mode' field must be a string")
+            if not isinstance(safety_backup, bool):
+                raise InvalidRequestError("'safety_backup' field must be a boolean")
+
+            payload = self.server.manager.start_restore(
+                device_name=device.strip(),
+                snapshot_id=snapshot_id,
+                mode=mode,
+                password=password,
+                safety_backup=safety_backup,
+            )
+            self._send_json(HTTPStatus.ACCEPTED, payload)
+        except InvalidRequestError as exc:
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"error": "invalid_request", "message": str(exc)},
+            )
+        except UnknownDeviceError as exc:
+            self._send_json(
+                HTTPStatus.NOT_FOUND,
+                {"error": "unknown_device", "device": exc.args[0]},
+            )
+        except JobConflictError as exc:
+            self._send_json(
+                HTTPStatus.CONFLICT,
+                {
+                    "error": "job_already_running",
+                    "current_device": exc.current_device,
+                    "job_id": exc.job_id,
+                },
+            )
+
     def do_POST(self) -> None:
         path = self.path.split("?", 1)[0]
+
+        stage_match = re.fullmatch(r"/api/devices/([^/]+)/restores/stage", path)
+        if stage_match:
+            if not self._require_bearer_auth():
+                return
+            self._handle_stage_snapshot(unquote(stage_match.group(1)))
+            return
+
         known_posts = (
             "/backup",
             "/cancel",
@@ -940,6 +1688,10 @@ class WorkerRequestHandler(BaseHTTPRequestHandler):
             "/api/pair",
             "/api/enable-encryption",
             "/api/devices/update-ip",
+            "/api/messages/unlock",
+            "/api/messages/lock",
+            "/api/messages/export-zip",
+            "/api/restore",
         )
         if path not in known_posts:
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "not_found"})
@@ -967,6 +1719,22 @@ class WorkerRequestHandler(BaseHTTPRequestHandler):
 
         if path == "/api/devices/update-ip":
             self._handle_update_ip()
+            return
+
+        if path == "/api/messages/unlock":
+            self._handle_messages_unlock()
+            return
+
+        if path == "/api/messages/lock":
+            self._handle_messages_lock()
+            return
+
+        if path == "/api/messages/export-zip":
+            self._handle_messages_export_zip()
+            return
+
+        if path == "/api/restore":
+            self._handle_restore()
             return
 
         try:
@@ -1045,6 +1813,15 @@ def run_server(
     port: int | None = None,
 ) -> None:
     """Run WorkerHTTPServer with clean SIGINT/SIGTERM shutdown."""
+    removed = cleanup_legacy_plaintext(config)
+    if removed["pass_files_removed"] or removed["archive_dirs_removed"]:
+        logger.info(
+            "Startup zero-stored-password cleanup removed %d legacy .pass file(s) "
+            "and %d legacy imessage-archive path(s).",
+            removed["pass_files_removed"],
+            removed["archive_dirs_removed"],
+        )
+
     server = create_server(config=config, host=host, port=port)
 
     def _handle_signal(signum: int, _frame: object) -> None:
@@ -1058,6 +1835,7 @@ def run_server(
     try:
         server.serve_forever()
     finally:
+        server.message_sessions.close_all()
         server.manager.shutdown()
         server.server_close()
         signal.signal(signal.SIGINT, prev_sigint)

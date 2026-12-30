@@ -597,15 +597,225 @@ _INDEX_HTML = r"""<!doctype html>
       opacity: 1;
     }
     @media (max-width: 640px) {
-      .wrap { padding: 1rem 0.85rem 5.5rem; }
+      .wrap { padding: 1rem 0.75rem 5.5rem; }
       h1 { font-size: 1.25rem; }
-      .card { padding: 0.95rem; }
-      .tabs { gap: 0.25rem; padding: 0.25rem; scrollbar-width: none; }
+      .card { padding: 0.9rem; }
+      .tabs { gap: 0.18rem; padding: 0.22rem; scrollbar-width: none; }
       .tabs::-webkit-scrollbar { display: none; }
-      .tab-btn { padding: 0.46rem 0.45rem; font-size: 0.77rem; gap: 0.28rem; }
+      .tab-btn { padding: 0.42rem 0.34rem; font-size: 0.72rem; gap: 0.22rem; }
       .ip-input { max-width: none; flex: 1 1 150px; }
       .toast-stack { right: 0.75rem; left: 0.75rem; bottom: 0.75rem; width: auto; }
+      .msg-layout { grid-template-columns: 1fr !important; min-height: 0; }
+      .msg-sidebar.mobile-hidden { display: none; }
+      .msg-pane.mobile-hidden { display: none; }
+      .msg-back-btn { display: inline-flex !important; }
     }
+    .msg-toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.55rem;
+      padding-bottom: 0.75rem;
+      margin-bottom: 0.75rem;
+      border-bottom: 1px solid var(--border);
+    }
+    .msg-layout {
+      display: grid;
+      grid-template-columns: 310px 1fr;
+      gap: 0.85rem;
+      min-height: 520px;
+    }
+    .msg-sidebar {
+      display: flex;
+      flex-direction: column;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: var(--surface-3);
+      overflow: hidden;
+      max-height: 620px;
+    }
+    .msg-search-box {
+      padding: 0.55rem;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      gap: 0.35rem;
+    }
+    .msg-search-box input { padding: 0.4rem 0.55rem; font-size: 0.83rem; }
+    .msg-chat-list {
+      overflow-y: auto;
+      flex: 1 1 auto;
+    }
+    .msg-chat-item {
+      width: 100%;
+      display: block;
+      text-align: left;
+      background: transparent;
+      color: var(--text);
+      border: none;
+      border-bottom: 1px solid var(--border);
+      border-radius: 0;
+      padding: 0.62rem 0.72rem;
+      font-weight: 400;
+    }
+    .msg-chat-item:hover:not(:disabled) { background: rgba(56, 189, 248, 0.09); }
+    .msg-chat-item.active {
+      background: rgba(56, 189, 248, 0.16);
+      border-left: 3px solid var(--accent);
+    }
+    .msg-chat-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 0.4rem;
+    }
+    .msg-chat-title {
+      font-weight: 650;
+      font-size: 0.86rem;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .msg-chat-date {
+      font-size: 0.7rem;
+      color: var(--muted);
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .msg-chat-preview {
+      font-size: 0.78rem;
+      color: var(--muted);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      margin-top: 0.14rem;
+    }
+    .msg-pane {
+      display: flex;
+      flex-direction: column;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: var(--surface-3);
+      overflow: hidden;
+      max-height: 620px;
+    }
+    .msg-pane-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+      padding: 0.58rem 0.78rem;
+      border-bottom: 1px solid var(--border);
+      background: rgba(15, 23, 42, 0.85);
+    }
+    .msg-back-btn { display: none; }
+    .msg-stream {
+      flex: 1 1 auto;
+      overflow-y: auto;
+      padding: 0.8rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.5rem;
+    }
+    .bubble-row {
+      display: flex;
+      flex-direction: column;
+      max-width: 78%;
+    }
+    .bubble-row.me { align-self: flex-end; align-items: flex-end; }
+    .bubble-row.them { align-self: flex-start; align-items: flex-start; }
+    .bubble-meta {
+      font-size: 0.7rem;
+      color: var(--muted);
+      margin-bottom: 0.16rem;
+      padding: 0 0.25rem;
+    }
+    .bubble {
+      padding: 0.48rem 0.72rem;
+      border-radius: 13px;
+      font-size: 0.86rem;
+      line-height: 1.4;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .bubble-row.me .bubble {
+      background: #0284c7;
+      color: #f0f9ff;
+      border-bottom-right-radius: 4px;
+    }
+    .bubble-row.them .bubble {
+      background: var(--surface-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-bottom-left-radius: 4px;
+    }
+    .att-list {
+      display: flex;
+      flex-direction: column;
+      gap: 0.4rem;
+      margin-top: 0.35rem;
+    }
+    .att-img {
+      max-width: min(290px, 65vw);
+      max-height: 320px;
+      border-radius: 9px;
+      border: 1px solid var(--border);
+      display: block;
+      object-fit: cover;
+    }
+    .att-media {
+      max-width: min(300px, 65vw);
+      border-radius: 8px;
+    }
+    .att-link {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.35rem;
+      font-size: 0.76rem;
+      color: #7dd3fc;
+      text-decoration: none;
+      margin-top: 0.18rem;
+    }
+    .att-link:hover { text-decoration: underline; }
+    .restore-mode-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+      gap: 0.5rem;
+      margin: 0.5rem 0 0.75rem;
+    }
+    .mode-option {
+      display: flex;
+      align-items: flex-start;
+      gap: 0.5rem;
+      padding: 0.6rem 0.7rem;
+      border-radius: 9px;
+      border: 1px solid var(--border);
+      background: var(--surface-3);
+      cursor: pointer;
+      font-size: 0.82rem;
+    }
+    .mode-option input[type="radio"] { width: auto; margin-top: 0.18rem; accent-color: var(--accent); }
+    .staged-item {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.55rem;
+      padding: 0.62rem 0.75rem;
+      border-radius: 9px;
+      border: 1px solid var(--border);
+      background: var(--surface-3);
+      margin-bottom: 0.5rem;
+    }
+    .staged-item:last-child { margin-bottom: 0; }
+    .checklist-box {
+      border: 1px solid rgba(245, 158, 11, 0.32);
+      background: rgba(245, 158, 11, 0.06);
+      border-radius: 10px;
+      padding: 0.75rem 0.85rem;
+      margin: 0.65rem 0 0.85rem;
+    }
+    .checklist-box .checkbox-row { margin: 0.32rem 0; }
   </style>
 </head>
 <body>
@@ -643,12 +853,18 @@ _INDEX_HTML = r"""<!doctype html>
         <button id="tab-btn-dashboard" class="tab-btn active" type="button" role="tab" data-tab="dashboard" aria-selected="true">
           Dashboard
         </button>
+        <button id="tab-btn-messages" class="tab-btn" type="button" role="tab" data-tab="messages" aria-selected="false">
+          Messages
+        </button>
+        <button id="tab-btn-restore" class="tab-btn" type="button" role="tab" data-tab="restore" aria-selected="false">
+          Restore
+        </button>
         <button id="tab-btn-setup" class="tab-btn" type="button" role="tab" data-tab="setup" aria-selected="false">
           Pair &amp; Setup
           <span id="badge-setup" class="tab-dot hidden" title="Setup action needed"></span>
         </button>
         <button id="tab-btn-settings" class="tab-btn" type="button" role="tab" data-tab="settings" aria-selected="false">
-          Settings &amp; Snippets
+          Settings
           <span id="badge-settings" class="tab-dot hidden" title="Restic passphrase not configured"></span>
         </button>
       </nav>
@@ -712,6 +928,176 @@ _INDEX_HTML = r"""<!doctype html>
         </details>
       </div>
 
+      <div id="tab-messages" class="hidden" role="tabpanel">
+        <section id="msg-locked-card" class="card">
+          <h2>Unlock Messages Viewer</h2>
+          <div class="callout info">
+            <strong>Zero-stored-password mode:</strong> Your iOS backup password is never saved on Unraid and no plaintext HTML archive sits on disk. Unlocking keeps a decrypted copy only in a private temporary session folder (auto-locked after 30 minutes of inactivity or when you click <strong>Lock Messages</strong>).
+          </div>
+          <form id="msg-unlock-form">
+            <input type="text" name="username" value="ios-messages-viewer" autocomplete="username" class="sr-only" tabindex="-1" aria-hidden="true">
+            <div class="row" style="align-items:flex-end;">
+              <div class="field">
+                <label for="msg-device">Device</label>
+                <select id="msg-device" required></select>
+              </div>
+              <div class="field">
+                <label for="msg-snapshot">Backup / Restic Snapshot</label>
+                <div class="row" style="flex-wrap:nowrap;">
+                  <select id="msg-snapshot">
+                    <option value="latest">Latest backup</option>
+                  </select>
+                  <button id="msg-refresh-snaps-btn" class="secondary sm" type="button" title="Load Restic snapshots">Refresh</button>
+                </div>
+              </div>
+            </div>
+            <div class="row" style="align-items:flex-end;">
+              <div class="field">
+                <label for="msg-pw">iOS Backup Encryption Password</label>
+                <div class="pw-wrap">
+                  <input id="msg-pw" type="password" autocomplete="current-password" placeholder="Enter your iOS backup password" required>
+                  <button class="pw-toggle" type="button" data-toggle-pw="msg-pw">Show</button>
+                </div>
+              </div>
+              <button id="msg-unlock-btn" type="submit" style="margin-bottom:0.75rem;">Unlock Messages</button>
+            </div>
+          </form>
+        </section>
+
+        <section id="msg-reader-card" class="card hidden">
+          <div class="msg-toolbar">
+            <div class="row">
+              <span class="pill ok">Unlocked</span>
+              <strong id="msg-session-device"></strong>
+              <span id="msg-session-snap" class="pill info mono">latest</span>
+              <span id="msg-session-meta" class="hint" style="margin:0;"></span>
+            </div>
+            <div class="row">
+              <button id="msg-export-zip-btn" class="secondary sm" type="button">Export HTML (.zip)</button>
+              <button id="msg-lock-btn" class="danger sm" type="button">Lock Messages</button>
+            </div>
+          </div>
+          <div class="msg-layout">
+            <aside id="msg-sidebar" class="msg-sidebar">
+              <form id="msg-search-form" class="msg-search-box">
+                <input id="msg-search-input" type="search" placeholder="Search chats or messages…">
+                <button class="secondary sm" type="submit">Go</button>
+              </form>
+              <div id="msg-chat-list" class="msg-chat-list">
+                <p class="hint" style="padding:0.75rem;margin:0;">Select a conversation.</p>
+              </div>
+            </aside>
+            <div id="msg-pane" class="msg-pane mobile-hidden">
+              <div class="msg-pane-head">
+                <div class="row" style="min-width:0;">
+                  <button id="msg-back-btn" class="ghost sm msg-back-btn" type="button">&larr; Chats</button>
+                  <strong id="msg-active-title" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">Select a conversation</strong>
+                </div>
+                <span id="msg-active-meta" class="hint" style="margin:0;white-space:nowrap;"></span>
+              </div>
+              <div id="msg-stream" class="msg-stream">
+                <p class="hint" style="margin:auto;text-align:center;">Choose a conversation on the left to read messages.<br>HEIC photos transcode to JPEG automatically.</p>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <div id="tab-restore" class="hidden" role="tabpanel">
+        <section class="card">
+          <div class="card-header">
+            <h2>Select Device &amp; Snapshot</h2>
+            <button id="restore-refresh-snaps-btn" class="secondary sm" type="button">Refresh Snapshots</button>
+          </div>
+          <div class="row">
+            <div class="field" style="margin-bottom:0;">
+              <label for="restore-device">Device</label>
+              <select id="restore-device"></select>
+            </div>
+            <div class="field" style="margin-bottom:0;">
+              <label for="restore-snapshot">Source Backup / Restic Snapshot</label>
+              <select id="restore-snapshot">
+                <option value="latest">Latest backup</option>
+              </select>
+            </div>
+          </div>
+          <p id="restore-snap-status" class="hint" style="margin:0.5rem 0 0;"></p>
+        </section>
+
+        <section class="card">
+          <div class="card-header">
+            <h2>Stage Snapshot for Finder / Apple Devices (SMB)</h2>
+            <button id="stage-snapshot-btn" class="secondary sm" type="button">Stage Selected Snapshot</button>
+          </div>
+          <p class="hint">
+            Restores a full encrypted Restic snapshot into <code>&lt;device&gt;/restores/&lt;short_id&gt;/&lt;udid&gt;/</code> with Unraid SMB ownership so macOS Finder or Windows Apple Devices can restore directly over USB.
+          </p>
+          <div id="staged-list"><p class="hint" style="margin:0;">No staged restore folders.</p></div>
+        </section>
+
+        <section class="card">
+          <h2>Guided USB Restore</h2>
+          <div class="callout warn">
+            <strong>Important:</strong> USB restore requires a direct USB cable to this Unraid server, <strong>Find My iPhone turned OFF</strong>, and will reboot the device. Selective modes use the same <code>mobilebackup2</code> protocol as iMazing and <strong>overwrite</strong> (do not merge) the selected database. Your <code>latest/</code> backup is never modified.
+          </div>
+          <form id="restore-form">
+            <input type="text" name="username" value="ios-usb-restore" autocomplete="username" class="sr-only" tabindex="-1" aria-hidden="true">
+            <label style="display:block;margin-bottom:0.35rem;">Restore Mode</label>
+            <div class="restore-mode-grid">
+              <label class="mode-option">
+                <input type="radio" name="restore-mode" value="full" checked>
+                <span><strong>Full Restore</strong><br><span class="hint" style="margin:0;">Recommended full device restore (apps, settings, data).</span></span>
+              </label>
+            </div>
+            <details style="margin-bottom:0.75rem;">
+              <summary style="cursor:pointer;font-size:0.86rem;font-weight:600;color:#7dd3fc;">Advanced: Selective Restore (iMazing-style)</summary>
+              <div class="restore-mode-grid" style="margin-top:0.55rem;">
+                <label class="mode-option">
+                  <input type="radio" name="restore-mode" value="messages">
+                  <span><strong>Messages Only</strong><br><span class="hint" style="margin:0;">Overwrites SMS/iMessage DB &amp; media.</span></span>
+                </label>
+                <label class="mode-option">
+                  <input type="radio" name="restore-mode" value="contacts">
+                  <span><strong>Contacts Only</strong><br><span class="hint" style="margin:0;">Overwrites AddressBook database.</span></span>
+                </label>
+                <label class="mode-option">
+                  <input type="radio" name="restore-mode" value="call_history">
+                  <span><strong>Call History Only</strong><br><span class="hint" style="margin:0;">Overwrites CallHistory.storedata.</span></span>
+                </label>
+              </div>
+            </details>
+
+            <label class="checkbox-row">
+              <input id="restore-safety-backup" type="checkbox" checked>
+              <span><strong>Run pre-restore USB safety backup first</strong> (recommended)</span>
+            </label>
+
+            <div class="checklist-box">
+              <strong style="font-size:0.85rem;">Pre-Restore Safety Checklist</strong>
+              <label class="checkbox-row"><input class="restore-check" type="checkbox"><span>iPhone/iPad is plugged into Unraid via USB cable and unlocked</span></label>
+              <label class="checkbox-row"><input class="restore-check" type="checkbox"><span>Find My iPhone is turned <strong>OFF</strong> on the device</span></label>
+              <label class="checkbox-row"><input class="restore-check" type="checkbox"><span>This device is already trusted/paired with this worker</span></label>
+              <label class="checkbox-row"><input class="restore-check" type="checkbox"><span>I understand the device will reboot and selected data will be overwritten</span></label>
+            </div>
+
+            <div class="row" style="align-items:flex-end;">
+              <div class="field">
+                <label for="restore-confirm-device">Type exact device name to confirm (<code id="restore-target-label">select device</code>)</label>
+                <input id="restore-confirm-device" type="text" placeholder="Exact device name" autocomplete="off" required>
+              </div>
+              <div class="field">
+                <label for="restore-pw">iOS Backup Encryption Password</label>
+                <div class="pw-wrap">
+                  <input id="restore-pw" type="password" autocomplete="current-password" placeholder="Enter backup password" required>
+                  <button class="pw-toggle" type="button" data-toggle-pw="restore-pw">Show</button>
+                </div>
+              </div>
+            </div>
+            <button id="restore-submit-btn" type="submit" class="danger-solid" disabled>Start USB Restore</button>
+          </form>
+        </section>
+      </div>
+
       <div id="tab-setup" class="hidden" role="tabpanel">
         <div class="grid">
           <section class="card">
@@ -750,8 +1136,7 @@ _INDEX_HTML = r"""<!doctype html>
           <section class="card">
             <h2>Step 2 — Enable Encrypted Backups</h2>
             <p class="hint">
-              Saves <code>0600 /config/secrets/&lt;device&gt;.pass</code> and turns on iOS backup encryption over USB.
-              Keep a copy in your password manager.
+              Turns on iOS backup encryption over USB. <strong>Zero-stored-password mode:</strong> this password is <em>never</em> saved on Unraid — keep it in your password manager to unlock Messages or restore later.
             </p>
             <form id="enc-form">
               <input type="text" name="username" value="ios-backup-encryption" autocomplete="username" class="sr-only" tabindex="-1" aria-hidden="true">
@@ -776,9 +1161,9 @@ _INDEX_HTML = r"""<!doctype html>
               <div id="enc-pw-match" class="hidden"></div>
               <label id="enc-overwrite-wrap" class="checkbox-row hidden">
                 <input id="enc-overwrite" type="checkbox">
-                <span>Overwrite existing saved backup password</span>
+                <span>Re-verify encryption on device</span>
               </label>
-              <button id="enc-submit" type="submit">Save Password &amp; Enable Encryption</button>
+              <button id="enc-submit" type="submit">Enable Encryption on Device</button>
             </form>
           </section>
         </div>
@@ -861,10 +1246,21 @@ _INDEX_HTML = r"""<!doctype html>
   <script>
     (function () {
       const TOKEN_KEY = "iphone_backup_worker_token";
+      const MSG_SESSION_KEY = "iphone_backup_worker_msg_session";
       const BASE_TITLE = "iPhone Backup Worker";
-      const VALID_TABS = ["dashboard", "setup", "settings"];
+      const VALID_TABS = ["dashboard", "messages", "restore", "setup", "settings"];
 
       let token = sessionStorage.getItem(TOKEN_KEY) || "";
+      let msgSessionId = sessionStorage.getItem(MSG_SESSION_KEY) || "";
+      let msgSessionMeta = null;
+      let msgChats = [];
+      let msgActiveChatId = null;
+      let msgActiveTitle = "";
+      let msgNextBeforeId = null;
+      let msgSearchMode = false;
+      const restoreSnapshotsCache = {};
+      const confirmDeleteStageActive = {};
+      const confirmDeleteStageTimers = {};
       let authRequired = true;
       let currentTab = "dashboard";
       let initialTabPicked = false;
@@ -1038,6 +1434,26 @@ _INDEX_HTML = r"""<!doctype html>
             scanUsbDevices(true);
           }
         }
+        if (target === "messages" && (!authRequired || token)) {
+          syncDeviceSelectors();
+          if (msgSessionId) {
+            showMessagesUnlockedUI();
+            if (!msgChats.length) loadMessagesChats();
+          } else {
+            showMessagesLockedUI();
+            const dev = $("msg-device").value;
+            if (dev) loadSnapshotsForSelect(dev, "msg-snapshot", false);
+          }
+        }
+        if (target === "restore" && (!authRequired || token)) {
+          syncDeviceSelectors();
+          const dev = $("restore-device").value;
+          if (dev) {
+            loadSnapshotsForSelect(dev, "restore-snapshot", true);
+            loadStagedRestores(dev);
+          }
+          updateRestoreSubmitState();
+        }
         if (options.focusId) {
           setTimeout(() => {
             const el = $(options.focusId);
@@ -1049,8 +1465,8 @@ _INDEX_HTML = r"""<!doctype html>
         }
       }
 
-      async function api(method, path, body) {
-        const headers = {};
+      async function api(method, path, body, extraHeaders) {
+        const headers = Object.assign({}, extraHeaders || {});
         if (token) headers["Authorization"] = "Bearer " + token;
         const opts = { method, headers, cache: "no-store" };
         if (body !== undefined) {
@@ -1061,6 +1477,13 @@ _INDEX_HTML = r"""<!doctype html>
         let data = {};
         try { data = await res.json(); } catch (_) {}
         if (res.status === 401) {
+          if (data && data.error === "session_locked") {
+            clearMessagesSession("Messages session locked or expired. Unlock again.");
+            throw new Error(data.message || "Messages session locked");
+          }
+          if (data && data.error === "invalid_password") {
+            throw new Error(data.message || "Incorrect iOS backup password.");
+          }
           lockUI("Token rejected (401). Please unlock again.");
           throw new Error("Unauthorized");
         }
@@ -1068,6 +1491,12 @@ _INDEX_HTML = r"""<!doctype html>
           throw new Error(data.message || data.error || ("HTTP " + res.status));
         }
         return data;
+      }
+
+      async function msgApi(method, path, body) {
+        const headers = {};
+        if (msgSessionId) headers["X-Messages-Session"] = msgSessionId;
+        return api(method, path, body, headers);
       }
 
       function stopElapsedTimer() {
@@ -1132,9 +1561,412 @@ _INDEX_HTML = r"""<!doctype html>
         }
       }
 
+      function clearMessagesSession(msg) {
+        msgSessionId = "";
+        msgSessionMeta = null;
+        msgChats = [];
+        msgActiveChatId = null;
+        msgActiveTitle = "";
+        msgNextBeforeId = null;
+        msgSearchMode = false;
+        sessionStorage.removeItem(MSG_SESSION_KEY);
+        showMessagesLockedUI();
+        if (msg) showToast(msg, "info");
+      }
+
+      function showMessagesLockedUI() {
+        $("msg-locked-card").classList.remove("hidden");
+        $("msg-reader-card").classList.add("hidden");
+      }
+
+      function showMessagesUnlockedUI() {
+        $("msg-locked-card").classList.add("hidden");
+        $("msg-reader-card").classList.remove("hidden");
+        $("msg-session-device").textContent = (msgSessionMeta && msgSessionMeta.device) || $("msg-device").value || "";
+        const snap = (msgSessionMeta && msgSessionMeta.snapshot_id) || "latest";
+        $("msg-session-snap").textContent = snap === "latest" ? "latest" : snap.slice(0, 8);
+        const parts = [];
+        if (msgSessionMeta && msgSessionMeta.ios_version) parts.push("iOS " + msgSessionMeta.ios_version);
+        if (msgSessionMeta && msgSessionMeta.backup_date) parts.push(fmtLocalTime(msgSessionMeta.backup_date));
+        $("msg-session-meta").textContent = parts.join(" \u00b7 ");
+        $("msg-export-zip-btn").disabled = snap !== "latest";
+        $("msg-export-zip-btn").title = snap === "latest"
+          ? "Generate and download a zipped imessage-exporter HTML archive"
+          : "HTML ZIP export is available when unlocked from Latest backup";
+      }
+
+      function attachmentUrl(attId, download) {
+        const params = [];
+        if (msgSessionId) params.push("session=" + encodeURIComponent(msgSessionId));
+        if (download) params.push("download=1");
+        return "/api/messages/attachments/" + encodeURIComponent(String(attId)) + (params.length ? "?" + params.join("&") : "");
+      }
+
+      function renderChatList(chats) {
+        const box = $("msg-chat-list");
+        box.innerHTML = "";
+        if (!chats.length) {
+          box.innerHTML = '<p class="hint" style="padding:0.75rem;margin:0;">No conversations found.</p>';
+          return;
+        }
+        for (const c of chats) {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "msg-chat-item" + (c.chat_id === msgActiveChatId ? " active" : "");
+          const top = document.createElement("div");
+          top.className = "msg-chat-top";
+          const title = document.createElement("span");
+          title.className = "msg-chat-title";
+          title.textContent = c.title || c.chat_identifier || ("Chat " + c.chat_id);
+          const date = document.createElement("span");
+          date.className = "msg-chat-date";
+          date.textContent = c.last_date ? fmtRelativeTime(c.last_date) : "";
+          top.appendChild(title);
+          top.appendChild(date);
+          const preview = document.createElement("div");
+          preview.className = "msg-chat-preview";
+          preview.textContent = (c.preview || "") + (c.message_count ? " (" + c.message_count + ")" : "");
+          btn.appendChild(top);
+          btn.appendChild(preview);
+          btn.onclick = () => openChat(c.chat_id, c.title || c.chat_identifier || ("Chat " + c.chat_id));
+          box.appendChild(btn);
+        }
+      }
+
+      function renderSearchResults(results) {
+        const box = $("msg-chat-list");
+        box.innerHTML = "";
+        const header = document.createElement("div");
+        header.className = "row-between";
+        header.style.padding = "0.45rem 0.7rem";
+        header.style.borderBottom = "1px solid var(--border)";
+        const lbl = document.createElement("span");
+        lbl.className = "hint";
+        lbl.style.margin = "0";
+        lbl.textContent = results.length + " message match" + (results.length === 1 ? "" : "es");
+        const clr = document.createElement("button");
+        clr.type = "button";
+        clr.className = "ghost sm";
+        clr.textContent = "Clear";
+        clr.onclick = () => {
+          $("msg-search-input").value = "";
+          msgSearchMode = false;
+          renderChatList(msgChats);
+        };
+        header.appendChild(lbl);
+        header.appendChild(clr);
+        box.appendChild(header);
+        if (!results.length) {
+          const empty = document.createElement("p");
+          empty.className = "hint";
+          empty.style.padding = "0.75rem";
+          empty.textContent = "No matching messages.";
+          box.appendChild(empty);
+          return;
+        }
+        for (const r of results) {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "msg-chat-item";
+          const top = document.createElement("div");
+          top.className = "msg-chat-top";
+          const title = document.createElement("span");
+          title.className = "msg-chat-title";
+          title.textContent = r.chat_title || ("Chat " + r.chat_id);
+          const date = document.createElement("span");
+          date.className = "msg-chat-date";
+          date.textContent = r.date ? fmtRelativeTime(r.date) : "";
+          top.appendChild(title);
+          top.appendChild(date);
+          const snippet = document.createElement("div");
+          snippet.className = "msg-chat-preview";
+          snippet.textContent = (r.sender ? r.sender + ": " : "") + (r.snippet || "");
+          btn.appendChild(top);
+          btn.appendChild(snippet);
+          btn.onclick = () => openChat(r.chat_id, r.chat_title || ("Chat " + r.chat_id));
+          box.appendChild(btn);
+        }
+      }
+
+      async function loadMessagesChats() {
+        if (!msgSessionId) return;
+        $("msg-chat-list").innerHTML = '<p class="hint" style="padding:0.75rem;margin:0;">Loading chats\u2026</p>';
+        try {
+          const res = await msgApi("GET", "/api/messages/chats");
+          msgChats = Array.isArray(res.chats) ? res.chats : [];
+          if (!msgSessionMeta) {
+            msgSessionMeta = { device: res.device, snapshot_id: res.snapshot_id };
+            showMessagesUnlockedUI();
+          }
+          renderChatList(msgChats);
+        } catch (_) {}
+      }
+
+      function buildBubbleEl(m) {
+        const row = document.createElement("div");
+        row.className = "bubble-row " + (m.is_from_me ? "me" : "them");
+        const meta = document.createElement("div");
+        meta.className = "bubble-meta";
+        const parts = [];
+        if (!m.is_from_me && m.sender) parts.push(m.sender);
+        if (m.date) parts.push(fmtLocalTime(m.date));
+        meta.textContent = parts.join(" \u00b7 ");
+        row.appendChild(meta);
+
+        const bubble = document.createElement("div");
+        bubble.className = "bubble";
+        if (m.text) {
+          const txt = document.createElement("div");
+          txt.textContent = m.text;
+          bubble.appendChild(txt);
+        }
+        const atts = Array.isArray(m.attachments) ? m.attachments : [];
+        if (atts.length) {
+          const attWrap = document.createElement("div");
+          attWrap.className = "att-list";
+          for (const a of atts) {
+            const viewUrl = attachmentUrl(a.attachment_id, false);
+            const dlUrl = attachmentUrl(a.attachment_id, true);
+            if (a.is_image) {
+              const img = document.createElement("img");
+              img.className = "att-img";
+              img.loading = "lazy";
+              img.alt = a.filename || "Image attachment";
+              img.src = viewUrl;
+              attWrap.appendChild(img);
+            } else if (a.is_video) {
+              const vid = document.createElement("video");
+              vid.className = "att-media";
+              vid.controls = true;
+              vid.preload = "none";
+              vid.src = viewUrl;
+              attWrap.appendChild(vid);
+            } else if (a.is_audio) {
+              const aud = document.createElement("audio");
+              aud.className = "att-media";
+              aud.controls = true;
+              aud.preload = "none";
+              aud.src = viewUrl;
+              attWrap.appendChild(aud);
+            }
+            const link = document.createElement("a");
+            link.className = "att-link";
+            link.href = dlUrl;
+            link.download = a.filename || "attachment";
+            link.textContent = "\u2193 " + (a.filename || "Attachment") + (a.size_bytes ? " (" + fmtBytes(a.size_bytes) + ")" : "");
+            attWrap.appendChild(link);
+          }
+          bubble.appendChild(attWrap);
+        }
+        if (!m.text && !atts.length) {
+          bubble.textContent = "[Empty message]";
+        }
+        row.appendChild(bubble);
+        return row;
+      }
+
+      async function openChat(chatId, title, appendOlder) {
+        if (!msgSessionId) return;
+        msgActiveChatId = chatId;
+        msgActiveTitle = title;
+        $("msg-active-title").textContent = title;
+        $("msg-sidebar").classList.add("mobile-hidden");
+        $("msg-pane").classList.remove("mobile-hidden");
+        if (!msgSearchMode) renderChatList(msgChats);
+
+        const stream = $("msg-stream");
+        let url = "/api/messages/chats/" + encodeURIComponent(String(chatId)) + "?limit=80";
+        if (appendOlder && msgNextBeforeId) {
+          url += "&before_id=" + encodeURIComponent(String(msgNextBeforeId));
+        } else {
+          stream.innerHTML = '<p class="hint" style="margin:auto;">Loading messages\u2026</p>';
+        }
+        try {
+          const res = await msgApi("GET", url);
+          const msgs = Array.isArray(res.messages) ? res.messages : [];
+          msgNextBeforeId = res.has_more ? res.next_before_id : null;
+          if (!appendOlder) {
+            stream.innerHTML = "";
+          } else {
+            const oldBtn = $("msg-load-more-btn");
+            if (oldBtn) oldBtn.remove();
+          }
+          const prevHeight = stream.scrollHeight;
+          const frag = document.createDocumentFragment();
+          if (msgNextBeforeId) {
+            const moreBtn = document.createElement("button");
+            moreBtn.id = "msg-load-more-btn";
+            moreBtn.type = "button";
+            moreBtn.className = "secondary sm";
+            moreBtn.style.alignSelf = "center";
+            moreBtn.style.marginBottom = "0.45rem";
+            moreBtn.textContent = "Load earlier messages";
+            moreBtn.onclick = () => openChat(chatId, title, true);
+            frag.appendChild(moreBtn);
+          }
+          for (const m of msgs) {
+            frag.appendChild(buildBubbleEl(m));
+          }
+          if (!appendOlder) {
+            stream.appendChild(frag);
+            stream.scrollTop = stream.scrollHeight;
+          } else {
+            stream.insertBefore(frag, stream.firstChild);
+            stream.scrollTop = stream.scrollHeight - prevHeight;
+          }
+          $("msg-active-meta").textContent = msgNextBeforeId ? "Showing recent" : "Start of thread";
+        } catch (_) {}
+      }
+
+      async function loadSnapshotsForSelect(deviceName, selectId, showStatus) {
+        const sel = $(selectId);
+        if (!sel || !deviceName) return;
+        const prev = sel.value || "latest";
+        sel.innerHTML = '<option value="latest">Latest backup</option>';
+        if (showStatus) $("restore-snap-status").textContent = "Loading Restic snapshots\u2026";
+        try {
+          const res = await api("GET", "/api/devices/" + encodeURIComponent(deviceName) + "/snapshots");
+          const snaps = Array.isArray(res.snapshots) ? res.snapshots : [];
+          restoreSnapshotsCache[deviceName] = snaps;
+          for (const s of snaps) {
+            const opt = document.createElement("option");
+            opt.value = s.short_id || s.id;
+            const labelTime = s.time ? fmtLocalTime(s.time) : "unknown time";
+            opt.textContent = (s.short_id || s.id.slice(0, 8)) + " \u2014 " + labelTime;
+            sel.appendChild(opt);
+          }
+          if (Array.from(sel.options).some((o) => o.value === prev)) sel.value = prev;
+          if (showStatus) {
+            $("restore-snap-status").textContent = snaps.length
+              ? (snaps.length + " Restic snapshot(s) available.")
+              : "No Restic snapshots yet for this device.";
+          }
+        } catch (e) {
+          if (showStatus) $("restore-snap-status").textContent = "Could not load snapshots: " + e.message;
+        }
+      }
+
+      async function loadStagedRestores(deviceName) {
+        const box = $("staged-list");
+        if (!deviceName) {
+          box.innerHTML = '<p class="hint" style="margin:0;">Select a device first.</p>';
+          return;
+        }
+        try {
+          const res = await api("GET", "/api/devices/" + encodeURIComponent(deviceName) + "/restores");
+          const items = Array.isArray(res.restores) ? res.restores : [];
+          if (!items.length) {
+            box.innerHTML = '<p class="hint" style="margin:0;">No staged restore folders.</p>';
+            return;
+          }
+          box.innerHTML = "";
+          for (const item of items) {
+            const key = deviceName + ":" + item.stage_id;
+            const row = document.createElement("div");
+            row.className = "staged-item";
+            const info = document.createElement("div");
+            info.innerHTML = '<strong class="mono">' + escapeHtml(item.stage_id) + '</strong> ' +
+              '<span class="pill">' + escapeHtml(fmtBytes(item.size_bytes)) + '</span> ' +
+              '<span class="hint" style="margin:0;">' + escapeHtml(fmtLocalTime(item.created_at)) + '</span>' +
+              '<div class="mono hint" style="margin:0.18rem 0 0;">' + escapeHtml(item.path) + '</div>';
+            const btns = document.createElement("div");
+            btns.className = "row";
+            const cpBtn = document.createElement("button");
+            cpBtn.type = "button";
+            cpBtn.className = "secondary sm";
+            cpBtn.textContent = "Copy Path";
+            cpBtn.onclick = () => copyText(item.path, cpBtn, "Copied \u2713");
+            btns.appendChild(cpBtn);
+            if (confirmDeleteStageActive[key]) {
+              const confBtn = document.createElement("button");
+              confBtn.type = "button";
+              confBtn.className = "danger-solid sm";
+              confBtn.textContent = "Confirm Delete?";
+              confBtn.onclick = async () => {
+                if (confirmDeleteStageTimers[key]) clearTimeout(confirmDeleteStageTimers[key]);
+                delete confirmDeleteStageActive[key];
+                try {
+                  await api("DELETE", "/api/devices/" + encodeURIComponent(deviceName) + "/restores/" + encodeURIComponent(item.stage_id));
+                  showToast("Deleted staged folder " + item.stage_id + ".", "ok");
+                  await loadStagedRestores(deviceName);
+                } catch (e) { showToast(e.message, "err"); }
+              };
+              const cancelBtn = document.createElement("button");
+              cancelBtn.type = "button";
+              cancelBtn.className = "ghost sm";
+              cancelBtn.textContent = "Cancel";
+              cancelBtn.onclick = () => {
+                if (confirmDeleteStageTimers[key]) clearTimeout(confirmDeleteStageTimers[key]);
+                delete confirmDeleteStageActive[key];
+                loadStagedRestores(deviceName);
+              };
+              btns.appendChild(confBtn);
+              btns.appendChild(cancelBtn);
+            } else {
+              const delBtn = document.createElement("button");
+              delBtn.type = "button";
+              delBtn.className = "danger sm";
+              delBtn.textContent = "Delete";
+              delBtn.onclick = () => {
+                confirmDeleteStageActive[key] = true;
+                if (confirmDeleteStageTimers[key]) clearTimeout(confirmDeleteStageTimers[key]);
+                confirmDeleteStageTimers[key] = setTimeout(() => {
+                  delete confirmDeleteStageActive[key];
+                  loadStagedRestores(deviceName);
+                }, 5000);
+                loadStagedRestores(deviceName);
+              };
+              btns.appendChild(delBtn);
+            }
+            row.appendChild(info);
+            row.appendChild(btns);
+            box.appendChild(row);
+          }
+        } catch (e) {
+          box.innerHTML = '<p class="hint" style="margin:0;">Error loading staged folders: ' + escapeHtml(e.message) + '</p>';
+        }
+      }
+
+      function syncDeviceSelectors() {
+        const devs = (lastDevicesData && lastDevicesData.devices) ? lastDevicesData.devices : [];
+        for (const id of ["msg-device", "restore-device"]) {
+          const sel = $(id);
+          if (!sel) continue;
+          const prev = sel.value;
+          sel.innerHTML = "";
+          if (!devs.length) {
+            const opt = document.createElement("option");
+            opt.value = "";
+            opt.textContent = "No paired devices";
+            sel.appendChild(opt);
+          } else {
+            for (const d of devs) {
+              const opt = document.createElement("option");
+              opt.value = d.name;
+              opt.textContent = d.name + (d.has_latest_backup ? "" : " (no backup yet)");
+              sel.appendChild(opt);
+            }
+            if (prev && devs.some((d) => d.name === prev)) sel.value = prev;
+          }
+        }
+        $("restore-target-label").textContent = $("restore-device").value || "select device";
+        updateRestoreSubmitState();
+      }
+
+      function updateRestoreSubmitState() {
+        const dev = $("restore-device").value;
+        const conf = $("restore-confirm-device").value.trim();
+        const pw = $("restore-pw").value;
+        const checks = Array.from(document.querySelectorAll(".restore-check"));
+        const allChecked = checks.length > 0 && checks.every((c) => c.checked);
+        $("restore-submit-btn").disabled = Boolean(lastBusy) || !dev || conf !== dev || !pw || !allChecked;
+        $("stage-snapshot-btn").disabled = Boolean(lastBusy) || !dev || ($("restore-snapshot").value === "latest");
+      }
+
       function lockUI(msg) {
         authRequired = true;
         token = "";
+        clearMessagesSession();
         lastDevicesData = null;
         lastStatusData = null;
         lastHistoryJobs = [];
@@ -1189,14 +2021,23 @@ _INDEX_HTML = r"""<!doctype html>
             : Math.max(0, Math.floor((Date.now() - Date.parse(j.started_at || "")) / 1000) || 0);
           startElapsedTimer(elapsed, j.started_at);
 
-          const stageOrder = j.stage === "tunnel"
-            ? ["tunnel", "backup", "export", "restic", "cleanup"]
-            : ["backup", "export", "restic", "cleanup"];
+          let stageOrder = j.stage === "tunnel"
+            ? ["tunnel", "backup", "restic", "cleanup"]
+            : ["backup", "restic", "cleanup"];
+          if (j.stage === "stage") {
+            stageOrder = ["stage", "cleanup"];
+          } else if (j.stage === "safety_backup" || j.stage === "prepare" || j.stage === "restore") {
+            stageOrder = ["safety_backup", "prepare", "restore", "cleanup"];
+          }
           const stageLabels = {
             tunnel: "Tunnel",
             backup: "iOS Backup",
-            export: "iMessage Export",
+            export: "Export",
             restic: "Restic",
+            stage: "Stage Snapshot",
+            safety_backup: "Safety Backup",
+            prepare: "Prepare",
+            restore: "USB Restore",
             cleanup: "Cleanup",
           };
           const activeIdx = stageOrder.indexOf(j.stage);
@@ -1396,7 +2237,7 @@ _INDEX_HTML = r"""<!doctype html>
             });
           }
         } else if (hasDevices) {
-          addItem(true, "All paired devices have encryption passwords saved", null, null);
+          addItem(true, "All paired devices have encryption enabled", null, null);
         }
         addItem(hasRestic, "Set one-time Restic repository passphrase", "Set Passphrase \u2192", () => {
           switchTab("settings", { focusId: "restic-pw" });
@@ -1585,16 +2426,18 @@ _INDEX_HTML = r"""<!doctype html>
         } else {
           $("enc-submit").disabled = busy;
           for (const d of data.devices) {
+            const encOn = Boolean(d.encryption_enabled || d.has_backup_password);
             const opt = document.createElement("option");
             opt.value = d.name;
-            opt.textContent = d.name + (d.has_backup_password ? " (password saved)" : " (needs password)");
+            opt.textContent = d.name + (encOn ? " (encrypted)" : " (needs encryption)");
             sel.appendChild(opt);
           }
-          const firstMissing = data.devices.find((d) => !d.has_backup_password);
+          const firstMissing = data.devices.find((d) => !(d.encryption_enabled || d.has_backup_password));
           if (prev && data.devices.some((d) => d.name === prev)) sel.value = prev;
           else if (firstMissing) sel.value = firstMissing.name;
         }
         updateEncOverwriteVisibility();
+        syncDeviceSelectors();
 
         const list = $("devices-list");
         if (!data.devices.length) {
@@ -1672,7 +2515,6 @@ _INDEX_HTML = r"""<!doctype html>
             } else if (d.last_job_status === "failed") {
               addPill("Last run failed", "err", fmtLocalTime(d.last_job_at));
             }
-            addPill(d.has_imessage_archive ? "iMessage HTML \u2713" : "No HTML Yet", d.has_imessage_archive ? "ok" : "");
             addPill(d.has_restic_repo ? "Restic \u2713" : "No Restic Yet", d.has_restic_repo ? "ok" : "");
             card.appendChild(pills);
 
@@ -1706,7 +2548,7 @@ _INDEX_HTML = r"""<!doctype html>
             btnGroup.className = "row";
             const blockerReason = !d.has_backup_password
               ? "Enable device encryption in Pair & Setup first"
-              : (!data.restic_password_configured ? "Set the Restic passphrase in Settings & Snippets first" : "");
+              : (!data.restic_password_configured ? "Set the Restic passphrase in Settings first" : "");
 
             const usbBtn = document.createElement("button");
             usbBtn.type = "button";
@@ -1736,27 +2578,36 @@ _INDEX_HTML = r"""<!doctype html>
               } catch (e) { showToast(e.message, "err"); }
             };
 
-            const expBtn = document.createElement("button");
-            expBtn.type = "button";
-            expBtn.className = "secondary sm";
-            expBtn.textContent = "Export HTML";
-            expBtn.disabled = busy || !d.has_latest_backup || !d.has_backup_password;
-            expBtn.title = busy
-              ? "Another job is currently running"
-              : (!d.has_backup_password
-                ? "Requires device encryption password"
-                : (!d.has_latest_backup ? "Run a backup first before exporting HTML" : "Rebuild browsable iMessage HTML archive from latest backup"));
-            expBtn.onclick = async () => {
-              try {
-                const res = await api("POST", "/backup", { device: d.name, export_only: true, with_restic: false });
-                showToast("Started iMessage HTML export (" + res.job_id + ").", "info");
-                await pollStatus();
-              } catch (e) { showToast(e.message, "err"); }
+            const msgBtn = document.createElement("button");
+            msgBtn.type = "button";
+            msgBtn.className = "secondary sm";
+            msgBtn.textContent = "Messages";
+            msgBtn.disabled = !d.has_latest_backup && !d.has_restic_repo;
+            msgBtn.title = (!d.has_latest_backup && !d.has_restic_repo)
+              ? "Run a backup first to unlock Messages"
+              : "Open encrypted Messages viewer";
+            msgBtn.onclick = () => {
+              syncDeviceSelectors();
+              $("msg-device").value = d.name;
+              switchTab("messages", { focusId: msgSessionId ? null : "msg-pw" });
+            };
+
+            const rstBtn = document.createElement("button");
+            rstBtn.type = "button";
+            rstBtn.className = "ghost sm";
+            rstBtn.textContent = "Restore";
+            rstBtn.disabled = !d.has_latest_backup && !d.has_restic_repo;
+            rstBtn.title = "Open snapshot staging & guided USB restore";
+            rstBtn.onclick = () => {
+              syncDeviceSelectors();
+              $("restore-device").value = d.name;
+              switchTab("restore");
             };
 
             btnGroup.appendChild(usbBtn);
             btnGroup.appendChild(wifiBtn);
-            btnGroup.appendChild(expBtn);
+            btnGroup.appendChild(msgBtn);
+            btnGroup.appendChild(rstBtn);
             actionRow.appendChild(btnGroup);
             card.appendChild(actionRow);
             list.appendChild(card);
@@ -1866,7 +2717,11 @@ _INDEX_HTML = r"""<!doctype html>
             refreshDevices();
             refreshHistory();
             if ($("live-log-details").open) fetchJobLog();
+            if (currentTab === "restore" && $("restore-device").value) {
+              loadStagedRestores($("restore-device").value);
+            }
           }
+          updateRestoreSubmitState();
           if (pollTimer) clearTimeout(pollTimer);
           pollTimer = setTimeout(pollStatus, lastBusy ? 2000 : 10000);
         } catch (_) {}
@@ -2030,14 +2885,164 @@ _INDEX_HTML = r"""<!doctype html>
           $("enc-overwrite").checked = false;
           updatePasswordMatchHint("enc-pw", "enc-pw-confirm", "enc-pw-match");
           const msg = res.newly_enabled
-            ? "Enabled encrypted backups on '" + name + "' and saved 0600 secret."
-            : "Encrypted backups were already enabled on '" + name + "'; password verified/saved.";
+            ? "Enabled encrypted backups on '" + name + "' (password was not saved on disk)."
+            : "Encrypted backups were already enabled on '" + name + "' (password was not saved on disk).";
           showToast(msg, "ok");
           await refreshDevices();
         } catch (e) {
           showToast(e.message, "err");
         } finally {
           $("enc-submit").disabled = false;
+        }
+      });
+
+      $("msg-device").addEventListener("change", () => {
+        const dev = $("msg-device").value;
+        if (dev) loadSnapshotsForSelect(dev, "msg-snapshot", false);
+      });
+      $("msg-refresh-snaps-btn").addEventListener("click", () => {
+        const dev = $("msg-device").value;
+        if (dev) loadSnapshotsForSelect(dev, "msg-snapshot", false);
+      });
+      $("msg-unlock-form").addEventListener("submit", async (ev) => {
+        ev.preventDefault();
+        const device = $("msg-device").value;
+        const snapshot_id = $("msg-snapshot").value || "latest";
+        const password = $("msg-pw").value;
+        if (!device || !password) return;
+        $("msg-unlock-btn").disabled = true;
+        try {
+          const res = await api("POST", "/api/messages/unlock", { device, snapshot_id, password });
+          msgSessionId = res.session_id;
+          msgSessionMeta = res;
+          sessionStorage.setItem(MSG_SESSION_KEY, msgSessionId);
+          $("msg-pw").value = "";
+          msgActiveChatId = null;
+          msgSearchMode = false;
+          showMessagesUnlockedUI();
+          await loadMessagesChats();
+          showToast("Unlocked Messages for " + device + " (" + (snapshot_id === "latest" ? "latest" : snapshot_id.slice(0, 8)) + ").", "ok");
+        } catch (e) {
+          showToast(e.message, "err");
+        } finally {
+          $("msg-unlock-btn").disabled = false;
+        }
+      });
+      $("msg-lock-btn").addEventListener("click", async () => {
+        const sid = msgSessionId;
+        clearMessagesSession("Messages locked and temporary session data wiped.");
+        if (sid) {
+          try { await api("POST", "/api/messages/lock", { session_id: sid }); } catch (_) {}
+        }
+      });
+      $("msg-back-btn").addEventListener("click", () => {
+        $("msg-sidebar").classList.remove("mobile-hidden");
+        $("msg-pane").classList.add("mobile-hidden");
+      });
+      $("msg-search-form").addEventListener("submit", async (ev) => {
+        ev.preventDefault();
+        const q = $("msg-search-input").value.trim();
+        if (!q) {
+          msgSearchMode = false;
+          renderChatList(msgChats);
+          return;
+        }
+        try {
+          const res = await msgApi("GET", "/api/messages/search?q=" + encodeURIComponent(q) + "&limit=50");
+          msgSearchMode = true;
+          renderSearchResults(Array.isArray(res.results) ? res.results : []);
+        } catch (_) {}
+      });
+      $("msg-export-zip-btn").addEventListener("click", async () => {
+        if (!msgSessionId) return;
+        const btn = $("msg-export-zip-btn");
+        btn.disabled = true;
+        showToast("Generating HTML ZIP export (this may take a few minutes)\u2026", "info");
+        try {
+          const headers = { "X-Messages-Session": msgSessionId };
+          if (token) headers["Authorization"] = "Bearer " + token;
+          const res = await fetch("/api/messages/export-zip", { method: "POST", headers, cache: "no-store" });
+          if (!res.ok) {
+            let err = {};
+            try { err = await res.json(); } catch (_) {}
+            if (res.status === 401 && err.error === "session_locked") {
+              clearMessagesSession("Messages session expired. Unlock again.");
+              return;
+            }
+            throw new Error(err.message || err.error || ("HTTP " + res.status));
+          }
+          const blob = await res.blob();
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement("a");
+          a.href = url;
+          a.download = ((msgSessionMeta && msgSessionMeta.device) || "iphone") + "-imessage-html.zip";
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+          setTimeout(() => URL.revokeObjectURL(url), 5000);
+          showToast("Downloaded HTML ZIP archive (temp server files deleted).", "ok");
+        } catch (e) {
+          showToast(e.message, "err");
+        } finally {
+          btn.disabled = !(msgSessionMeta && msgSessionMeta.snapshot_id === "latest");
+        }
+      });
+
+      $("restore-device").addEventListener("change", () => {
+        const dev = $("restore-device").value;
+        $("restore-target-label").textContent = dev || "select device";
+        if (dev) {
+          loadSnapshotsForSelect(dev, "restore-snapshot", true);
+          loadStagedRestores(dev);
+        }
+        updateRestoreSubmitState();
+      });
+      $("restore-snapshot").addEventListener("change", updateRestoreSubmitState);
+      $("restore-refresh-snaps-btn").addEventListener("click", () => {
+        const dev = $("restore-device").value;
+        if (dev) {
+          loadSnapshotsForSelect(dev, "restore-snapshot", true);
+          loadStagedRestores(dev);
+        }
+      });
+      $("stage-snapshot-btn").addEventListener("click", async () => {
+        const dev = $("restore-device").value;
+        const snap = $("restore-snapshot").value;
+        if (!dev || !snap || snap === "latest") return;
+        try {
+          const res = await api("POST", "/api/devices/" + encodeURIComponent(dev) + "/restores/stage", { snapshot_id: snap });
+          showToast("Started staging snapshot " + snap.slice(0, 8) + " (" + res.job_id + ").", "info");
+          switchTab("dashboard");
+          await pollStatus();
+        } catch (e) {
+          showToast(e.message, "err");
+        }
+      });
+      $("restore-confirm-device").addEventListener("input", updateRestoreSubmitState);
+      $("restore-pw").addEventListener("input", updateRestoreSubmitState);
+      for (const cb of document.querySelectorAll(".restore-check")) {
+        cb.addEventListener("change", updateRestoreSubmitState);
+      }
+      $("restore-form").addEventListener("submit", async (ev) => {
+        ev.preventDefault();
+        const device = $("restore-device").value;
+        const snapshot_id = $("restore-snapshot").value || "latest";
+        const confirm_device = $("restore-confirm-device").value.trim();
+        const password = $("restore-pw").value;
+        const safety_backup = Boolean($("restore-safety-backup").checked);
+        const modeEl = document.querySelector('input[name="restore-mode"]:checked');
+        const mode = modeEl ? modeEl.value : "full";
+        try {
+          const res = await api("POST", "/api/restore", { device, snapshot_id, mode, confirm_device, password, safety_backup });
+          $("restore-pw").value = "";
+          $("restore-confirm-device").value = "";
+          for (const cb of document.querySelectorAll(".restore-check")) cb.checked = false;
+          updateRestoreSubmitState();
+          showToast("Started " + mode + " USB restore (" + res.job_id + "). Do not unplug the device.", "info");
+          switchTab("dashboard");
+          await pollStatus();
+        } catch (e) {
+          showToast(e.message, "err");
         }
       });
 

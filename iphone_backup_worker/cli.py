@@ -22,7 +22,6 @@ from iphone_backup_worker.config import (
     WorkerConfig,
     acquire_job_lock,
     load_devices_json,
-    read_device_passcode,
     read_restic_password_file,
     save_devices_json,
     validate_device_name,
@@ -233,18 +232,22 @@ def _cmd_pair(args: argparse.Namespace, config: WorkerConfig) -> int:
 
 def _cmd_enable_encryption(args: argparse.Namespace, config: WorkerConfig) -> int:
     name = validate_device_name(args.name)
-    pass_path = config.device_pass_path(name)
+    legacy_pass_path = config.device_pass_path(name)
 
     try:
-        if pass_path.is_file():
-            password = read_device_passcode(config, name)
-            print(f"Using existing backup password from {pass_path}")
-        else:
-            if args.no_init:
-                raise ConfigError(f"Missing device backup password file: {pass_path}")
-            password = _prompt_new_secret(f"iOS backup encryption password for '{name}'")
-            write_secret_file(pass_path, password)
-            print(f"Saved {pass_path} (0600)")
+        if args.no_init and not config.restic_password_file.is_file():
+            raise ConfigError(f"Missing restic password file: {config.restic_password_file}")
+
+        password = _prompt_new_secret(f"iOS backup encryption password for '{name}'")
+        print("Note: iOS backup password is NOT saved on disk (zero-stored-password mode).")
+
+        if legacy_pass_path.is_file() or legacy_pass_path.is_symlink():
+            try:
+                if legacy_pass_path.resolve() != config.restic_password_file.resolve():
+                    legacy_pass_path.unlink()
+                    print(f"Removed legacy password file: {legacy_pass_path}")
+            except OSError as exc:
+                logger.warning("Failed removing legacy password file %s: %s", legacy_pass_path, exc)
 
         if not config.restic_password_file.is_file():
             if args.no_init:
@@ -273,6 +276,21 @@ def _cmd_enable_encryption(args: argparse.Namespace, config: WorkerConfig) -> in
         print(f"ERROR: Failed to configure backup encryption over USB: {exc}", file=sys.stderr)
         return 1
 
+    if known is not None:
+        devices: dict[str, DeviceConfig] = {}
+        if config.devices_json_path.exists():
+            devices.update(load_devices_json(config.devices_json_path))
+        devices.update(config.devices)
+        updated = DeviceConfig(
+            name=known.name,
+            udid=known.udid,
+            ip=known.ip,
+            encryption_enabled=True,
+        )
+        devices[name] = updated
+        save_devices_json(config.devices_json_path, devices)
+        config.devices[name] = updated
+
     if newly_enabled:
         print(f"Enabled encrypted backups on '{name}'.")
     else:
@@ -292,7 +310,6 @@ def _cmd_usb_backup(args: argparse.Namespace, config: WorkerConfig) -> int:
         return 1
 
     try:
-        read_device_passcode(config, name)
         read_restic_password_file(config)
     except ConfigError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
@@ -344,12 +361,15 @@ def _cmd_export_only(args: argparse.Namespace, config: WorkerConfig) -> int:
     name = validate_device_name(args.name)
     device = config.devices.get(name)
     udid = device.udid if device is not None else None
+    output_dir = Path(args.output_dir) if args.output_dir else None
 
     try:
-        read_device_passcode(config, name)
+        password = getpass.getpass(f"Enter iOS backup encryption password for '{name}': ")
+        if not password:
+            raise ConfigError("iOS backup password cannot be empty")
         if args.with_restic:
             read_restic_password_file(config)
-    except ConfigError as exc:
+    except (ConfigError, EOFError, KeyboardInterrupt) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 
@@ -373,6 +393,8 @@ def _cmd_export_only(args: argparse.Namespace, config: WorkerConfig) -> int:
                     device_name=name,
                     job_id=job_id,
                     cancel_event=cancel_event,
+                    password=password,
+                    output_dir=output_dir,
                     with_restic=args.with_restic,
                     udid=udid,
                 )
@@ -412,27 +434,32 @@ def build_parser() -> argparse.ArgumentParser:
 
     enc_p = subparsers.add_parser(
         "enable-encryption",
-        help="Enable encrypted backups over USB and save 0600 device secret",
+        help="Enable encrypted backups over USB (password is never stored on disk)",
     )
     enc_p.add_argument("--name", required=True, help="Configured device name")
     enc_p.add_argument("--udid", default=None, help="Optional explicit device UDID")
     enc_p.add_argument(
         "--no-init",
         action="store_true",
-        help="Fail instead of prompting if secret files are missing",
+        help="Fail instead of prompting if restic password file is missing",
     )
 
     usb_p = subparsers.add_parser(
         "usb-backup",
-        help="Run full/incremental backup + export + restic over USB",
+        help="Run encrypted full/incremental backup + restic snapshot over USB",
     )
     usb_p.add_argument("--name", required=True, help="Configured device name")
 
     exp_p = subparsers.add_parser(
         "export-only",
-        help="Re-run imessage-exporter (and optional restic) on existing latest backup",
+        help="Run on-demand imessage-exporter on existing latest backup (prompts for password)",
     )
     exp_p.add_argument("--name", required=True, help="Configured device name")
+    exp_p.add_argument(
+        "--output-dir",
+        default=None,
+        help="Optional explicit output directory (skips atomic swap)",
+    )
     exp_p.add_argument(
         "--with-restic",
         action="store_true",

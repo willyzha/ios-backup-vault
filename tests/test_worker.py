@@ -937,8 +937,11 @@ def test_cli_enable_encryption_in_process_no_argv_secret(
         "mb2_entered": True,
         "mb2_exited": True,
     }
-    assert stat.S_IMODE(cfg.device_pass_path("willy-iphone").stat().st_mode) == 0o600
+    # Zero-stored-password model: device .pass file must NOT be saved on disk
+    assert not cfg.device_pass_path("willy-iphone").exists()
     assert stat.S_IMODE(cfg.restic_password_file.stat().st_mode) == 0o600
+    saved_devices = config.load_devices_json(cfg.devices_json_path)
+    assert saved_devices["willy-iphone"].encryption_enabled is True
 
 
 def test_cli_usb_backup_and_export_only_lock_and_inhibit(
@@ -947,6 +950,7 @@ def test_cli_usb_backup_and_export_only_lock_and_inhibit(
     cfg = _make_config(tmp_path)
     _seed_secrets(cfg)
     monkeypatch.setattr(cli.WorkerConfig, "from_env", classmethod(lambda cls: cfg))
+    monkeypatch.setattr(cli.getpass, "getpass", lambda _p: "ephemeral-ios-pw")
 
     inhibit_events: list[str] = []
 
@@ -1223,7 +1227,7 @@ def test_onboarding_api_end_to_end(tmp_path: Path, monkeypatch: pytest.MonkeyPat
             )
             assert st == 409
 
-        # 5. Enable encryption saves 0600 password & never leaks via GET /api/devices
+        # 5. Enable encryption does NOT store device .pass on disk & marks encryption_enabled
         st, data = _http_req(
             port,
             "POST",
@@ -1233,7 +1237,8 @@ def test_onboarding_api_end_to_end(tmp_path: Path, monkeypatch: pytest.MonkeyPat
         )
         assert st == 200
         assert data["newly_enabled"] is True
-        assert stat.S_IMODE(cfg.device_pass_path("ipad-air").stat().st_mode) == 0o600
+        assert data["encryption_enabled"] is True
+        assert not cfg.device_pass_path("ipad-air").exists()
 
         st, data = _http_req(port, "GET", "/api/devices", token=token)
         assert st == 200
@@ -1243,7 +1248,9 @@ def test_onboarding_api_end_to_end(tmp_path: Path, monkeypatch: pytest.MonkeyPat
         assert data["restic_password_configured"] is True
         dev_entry = data["devices"][0]  # type: ignore[index]
         assert dev_entry["name"] == "ipad-air"
+        assert dev_entry["encryption_enabled"] is True
         assert dev_entry["has_backup_password"] is True
+        assert dev_entry["has_imessage_archive"] is False
 
         # 6. Update IP
         st, data = _http_req(
@@ -2143,3 +2150,504 @@ def test_job_log_and_persisted_history_endpoints(tmp_path: Path) -> None:
         srv.shutdown()
         srv.server_close()
         thread.join(timeout=2.0)
+
+
+# ---------------------------------------------------------------------------
+# 6. Zero-stored-password cleanup, messages.py & restore.py tests
+# ---------------------------------------------------------------------------
+
+
+def test_cleanup_legacy_plaintext_preserves_restic_and_latest(tmp_path: Path) -> None:
+    cfg = _make_config(tmp_path)
+    config.write_secret_file(cfg.restic_password_file, "keep-restic")
+    config.write_secret_file(cfg.device_pass_path("willy-iphone"), "delete-me-1")
+    config.write_secret_file(cfg.secrets_dir / "other-ipad.pass", "delete-me-2")
+
+    dev_root = cfg.device_backup_root("willy-iphone")
+    latest_keep = dev_root / "latest" / "Manifest.db"
+    latest_keep.parent.mkdir(parents=True, exist_ok=True)
+    latest_keep.write_bytes(b"encrypted-manifest")
+    restic_keep = dev_root / "restic-repo" / "config"
+    restic_keep.parent.mkdir(parents=True, exist_ok=True)
+    restic_keep.write_text("restic-cfg", encoding="utf-8")
+
+    for legacy_name in (
+        "imessage-archive",
+        "imessage-archive.staging.job1",
+        "imessage-archive.old.job2",
+    ):
+        legacy_dir = dev_root / legacy_name
+        legacy_dir.mkdir(parents=True, exist_ok=True)
+        (legacy_dir / "index.html").write_text("plaintext", encoding="utf-8")
+
+    summary = config.cleanup_legacy_plaintext(cfg)
+    assert summary == {"pass_files_removed": 2, "archive_dirs_removed": 3}
+    assert cfg.restic_password_file.is_file()
+    assert not cfg.device_pass_path("willy-iphone").exists()
+    assert not (cfg.secrets_dir / "other-ipad.pass").exists()
+    assert latest_keep.is_file()
+    assert restic_keep.is_file()
+    assert not (dev_root / "imessage-archive").exists()
+    assert not (dev_root / "imessage-archive.staging.job1").exists()
+    assert not (dev_root / "imessage-archive.old.job2").exists()
+
+
+def test_devices_json_encryption_enabled_backwards_compat(tmp_path: Path) -> None:
+    path = tmp_path / "devices.json"
+    path.write_text(
+        json.dumps(
+            {
+                "legacy-str": "00008130-LEGACY",
+                "old-obj": {"udid": "00008130-OLD", "ip": "192.168.1.40"},
+                "new-obj": {
+                    "udid": "00008130-NEW",
+                    "ip": "192.168.1.41",
+                    "encryption_enabled": True,
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    loaded = config.load_devices_json(path)
+    assert loaded["legacy-str"].encryption_enabled is False
+    assert loaded["old-obj"].encryption_enabled is False
+    assert loaded["new-obj"].encryption_enabled is True
+
+    config.save_devices_json(path, loaded)
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    assert "encryption_enabled" not in raw["old-obj"]
+    assert raw["new-obj"]["encryption_enabled"] is True
+
+
+def test_messages_decode_attributed_body_and_contacts(tmp_path: Path) -> None:
+    import sqlite3
+
+    from iphone_backup_worker import messages
+
+    sample = "Hello from iOS 18!"
+    blob = b"\x04\x0bstreamtyped\x81\xe8\x03\x84\x01@\x84\x84\x08NSString\x01\x94\x84\x01+"
+    blob += bytes([len(sample.encode("utf-8"))]) + sample.encode("utf-8") + b"\x86"
+    assert messages.decode_attributed_body(blob) == sample
+
+    ab_path = tmp_path / "AddressBook.sqlitedb"
+    conn = sqlite3.connect(str(ab_path))
+    conn.execute(
+        "CREATE TABLE ABPerson (ROWID INTEGER PRIMARY KEY, First TEXT, "
+        "Last TEXT, Organization TEXT)"
+    )
+    conn.execute("CREATE TABLE ABMultiValue (record_id INTEGER, property INTEGER, value TEXT)")
+    conn.execute("INSERT INTO ABPerson VALUES (1, 'Alice', 'Smith', NULL)")
+    conn.execute("INSERT INTO ABMultiValue VALUES (1, 3, '+1 (555) 123-4567')")
+    conn.execute("INSERT INTO ABMultiValue VALUES (1, 4, 'Alice@Example.com')")
+    conn.commit()
+    conn.close()
+
+    cmap = messages.load_contacts_map(ab_path)
+    assert cmap["5551234567"] == "Alice Smith"
+    assert cmap["alice@example.com"] == "Alice Smith"
+
+
+def test_messages_transcode_attachment_heic_to_jpeg() -> None:
+    from PIL import Image
+
+    from iphone_backup_worker import messages
+
+    messages._ensure_heif_registered()
+    img = Image.new("RGB", (8, 8), color=(10, 120, 220))
+    buf = io.BytesIO()
+    img.save(buf, format="HEIF")
+    heic_bytes = buf.getvalue()
+
+    out_bytes, out_mime, transcoded = messages.transcode_attachment_bytes(
+        heic_bytes, "photo.HEIC", "image/heic"
+    )
+    assert transcoded is True
+    assert out_mime == "image/jpeg"
+    assert out_bytes[:2] == b"\xff\xd8"
+
+
+def _build_fake_ios_backup(backup_dir: Path) -> None:
+    """Create a minimal unencrypted iOS backup fixture with sms.db, contacts & attachment."""
+    import hashlib
+    import plistlib
+    import sqlite3
+
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    (backup_dir / "Manifest.plist").write_bytes(
+        plistlib.dumps(
+            {
+                "IsEncrypted": False,
+                "Version": "10.0",
+                "Lockdown": {"ProductVersion": "18.2", "DeviceName": "Test iPhone"},
+                "Applications": {},
+            }
+        )
+    )
+    (backup_dir / "Info.plist").write_bytes(
+        plistlib.dumps({"Product Version": "18.2", "Last Backup Date": "2026-12-30T10:00:00Z"})
+    )
+    (backup_dir / "Status.plist").write_bytes(plistlib.dumps({"IsFullBackup": True}))
+
+    sms_db = backup_dir / "_tmp_sms.db"
+    sc = sqlite3.connect(str(sms_db))
+    sc.execute(
+        "CREATE TABLE chat (ROWID INTEGER PRIMARY KEY, chat_identifier TEXT, "
+        "display_name TEXT, service_name TEXT)"
+    )
+    sc.execute("CREATE TABLE handle (ROWID INTEGER PRIMARY KEY, id TEXT)")
+    sc.execute(
+        "CREATE TABLE message (ROWID INTEGER PRIMARY KEY, text TEXT, attributedBody BLOB, "
+        "date INTEGER, is_from_me INTEGER, service TEXT, handle_id INTEGER)"
+    )
+    sc.execute("CREATE TABLE chat_message_join (chat_id INTEGER, message_id INTEGER)")
+    sc.execute("CREATE TABLE chat_handle_join (chat_id INTEGER, handle_id INTEGER)")
+    sc.execute(
+        "CREATE TABLE attachment (ROWID INTEGER PRIMARY KEY, filename TEXT, mime_type TEXT, "
+        "transfer_name TEXT, uti TEXT, total_bytes INTEGER)"
+    )
+    sc.execute("CREATE TABLE message_attachment_join (message_id INTEGER, attachment_id INTEGER)")
+
+    sc.execute("INSERT INTO handle VALUES (1, '+15551234567')")
+    sc.execute("INSERT INTO chat VALUES (1, '+15551234567', '', 'iMessage')")
+    sc.execute("INSERT INTO chat_handle_join VALUES (1, 1)")
+
+    attr_text = "Decoded body match!"
+    attr_blob = (
+        b"\x04\x0bstreamtyped\x00NSString\x01+"
+        + bytes([len(attr_text)])
+        + attr_text.encode("utf-8")
+    )
+    sc.execute(
+        "INSERT INTO message VALUES "
+        "(1, 'First message', NULL, 788918400000000000, 0, 'iMessage', 1)"
+    )
+    sc.execute(
+        "INSERT INTO message VALUES (2, NULL, ?, 788918460000000000, 1, 'iMessage', 0)",
+        (attr_blob,),
+    )
+    sc.execute("INSERT INTO chat_message_join VALUES (1, 1)")
+    sc.execute("INSERT INTO chat_message_join VALUES (1, 2)")
+    att_rel = "Library/SMS/Attachments/ab/Willy's photo.txt"
+    sc.execute(
+        "INSERT INTO attachment VALUES (7, ?, 'text/plain', ?, 'public.plain-text', 11)",
+        (f"~/{att_rel}", "Willy's photo.txt"),
+    )
+    sc.execute("INSERT INTO message_attachment_join VALUES (2, 7)")
+    sc.commit()
+    sc.close()
+
+    ab_db = backup_dir / "_tmp_ab.db"
+    ac = sqlite3.connect(str(ab_db))
+    ac.execute(
+        "CREATE TABLE ABPerson (ROWID INTEGER PRIMARY KEY, First TEXT, "
+        "Last TEXT, Organization TEXT)"
+    )
+    ac.execute("CREATE TABLE ABMultiValue (record_id INTEGER, property INTEGER, value TEXT)")
+    ac.execute("INSERT INTO ABPerson VALUES (1, 'Alice', 'Wonder', NULL)")
+    ac.execute("INSERT INTO ABMultiValue VALUES (1, 3, '+15551234567')")
+    ac.commit()
+    ac.close()
+
+    def _mbfile_blob(size: int) -> bytes:
+        meta = {
+            "$version": 100000,
+            "$archiver": "NSKeyedArchiver",
+            "$top": {"root": plistlib.UID(1)},
+            "$objects": [
+                "$null",
+                {
+                    "$class": plistlib.UID(2),
+                    "LastModified": 1700000000,
+                    "Birth": 1700000000,
+                    "LastStatusChange": 1700000000,
+                    "Size": size,
+                    "Mode": 0o100644,
+                    "GroupID": 501,
+                    "UserID": 501,
+                },
+                {
+                    "$classname": "MBFile",
+                    "$classes": ["MBFile", "NSObject"],
+                },
+            ],
+        }
+        return plistlib.dumps(meta, fmt=plistlib.FMT_BINARY)
+
+    mdb = sqlite3.connect(str(backup_dir / "Manifest.db"))
+    mdb.execute(
+        "CREATE TABLE Files (fileID TEXT PRIMARY KEY, domain TEXT, "
+        "relativePath TEXT, flags INTEGER, file BLOB)"
+    )
+
+    entries = [
+        (
+            "3d0d7e5fb2ce288813306e4d4636395e047a3d28",
+            "HomeDomain",
+            "Library/SMS/sms.db",
+            sms_db.read_bytes(),
+        ),
+        (
+            "31bb7ba8914766d4ba40d6dfb6113c8b614be442",
+            "HomeDomain",
+            "Library/AddressBook/AddressBook.sqlitedb",
+            ab_db.read_bytes(),
+        ),
+        (
+            hashlib.sha1(f"MediaDomain-{att_rel}".encode()).hexdigest(),
+            "MediaDomain",
+            att_rel,
+            b"hello world",
+        ),
+    ]
+    for fid, domain, relpath, content in entries:
+        dest = backup_dir / fid[:2] / fid
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(content)
+        mdb.execute(
+            "INSERT INTO Files VALUES (?, ?, ?, 1, ?)",
+            (fid, domain, relpath, _mbfile_blob(len(content))),
+        )
+    mdb.commit()
+    mdb.close()
+    sms_db.unlink()
+    ab_db.unlink()
+
+
+def test_messages_session_manager_and_http_api(tmp_path: Path) -> None:
+    from iphone_backup_worker import messages
+
+    cfg = _make_config(tmp_path)
+    dev = cfg.devices["willy-iphone"]
+    backup_dir = cfg.device_backup_root(dev.name) / "latest" / dev.udid
+    _build_fake_ios_backup(backup_dir)
+
+    mgr = server.JobManager(cfg)
+    sess_mgr = messages.MessageSessionManager(ttl_seconds=60)
+    srv = server.WorkerHTTPServer(("127.0.0.1", 0), cfg, mgr, message_sessions=sess_mgr)
+    port = srv.server_address[1]
+    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread.start()
+    try:
+        # Unlock
+        st, unlock = _http_req(
+            port,
+            "POST",
+            "/api/messages/unlock",
+            token=cfg.worker_auth_token,
+            body=json.dumps(
+                {"device": dev.name, "password": "any-pw", "snapshot_id": "latest"}
+            ).encode(),
+        )
+        assert st == 200
+        sid = str(unlock["session_id"])
+
+        # Missing session header returns 401 session_locked (distinct from worker auth)
+        st, locked_err = _http_req(port, "GET", "/api/messages/chats", token=cfg.worker_auth_token)
+        assert st == 401
+        assert locked_err["error"] == "session_locked"
+
+        def _msg_get(
+            path: str, headers_extra: dict[str, str] | None = None
+        ) -> tuple[int, bytes, dict[str, str]]:
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5.0)
+            hdrs = {"Authorization": f"Bearer {cfg.worker_auth_token}", "X-Messages-Session": sid}
+            if headers_extra:
+                hdrs.update(headers_extra)
+            conn.request("GET", path, headers=hdrs)
+            resp = conn.getresponse()
+            data = resp.read()
+            out_hdrs = {k.lower(): v for k, v in resp.getheaders()}
+            conn.close()
+            return resp.status, data, out_hdrs
+
+        # Chats resolved against AddressBook
+        st, raw, _ = _msg_get("/api/messages/chats")
+        assert st == 200
+        chats = json.loads(raw)["chats"]
+        assert len(chats) == 1
+        assert chats[0]["title"] == "Alice Wonder"
+
+        # Messages include decoded attributedBody + apostrophe attachment
+        st, raw, _ = _msg_get("/api/messages/chats/1?limit=10")
+        assert st == 200
+        msgs = json.loads(raw)["messages"]
+        assert len(msgs) == 2
+        assert msgs[1]["text"] == "Decoded body match!"
+        assert msgs[1]["attachments"][0]["filename"] == "Willy's photo.txt"
+
+        # Search hits attributedBody
+        st, raw, _ = _msg_get("/api/messages/search?q=Decoded")
+        assert st == 200
+        hits = json.loads(raw)["results"]
+        assert len(hits) == 1
+        assert hits[0]["message_id"] == 2
+
+        # Attachment with apostrophe serves full & Range 206
+        st, raw, _ = _msg_get("/api/messages/attachments/7")
+        assert st == 200
+        assert raw == b"hello world"
+        st, raw, hdrs = _msg_get("/api/messages/attachments/7", {"Range": "bytes=0-4"})
+        assert st == 206
+        assert raw == b"hello"
+        assert hdrs["content-range"] == "bytes 0-4/11"
+
+        # Lock wipes session dir and subsequent read returns 401 session_locked
+        session_dir = sess_mgr._sessions[sid].session_dir
+        assert session_dir.is_dir()
+        st, _ = _http_req(
+            port,
+            "POST",
+            "/api/messages/lock",
+            token=cfg.worker_auth_token,
+            body=json.dumps({"session_id": sid}).encode(),
+        )
+        assert st == 200
+        assert not session_dir.exists()
+        st, raw, _ = _msg_get("/api/messages/chats")
+        assert st == 401
+        assert json.loads(raw)["error"] == "session_locked"
+
+        # Idle TTL eviction wipes session dir and returns 401 session_locked
+        st, unlock2 = _http_req(
+            port,
+            "POST",
+            "/api/messages/unlock",
+            token=cfg.worker_auth_token,
+            body=json.dumps(
+                {"device": dev.name, "password": "any-pw", "snapshot_id": "latest"}
+            ).encode(),
+        )
+        assert st == 200
+        sid2 = str(unlock2["session_id"])
+        sess2_dir = sess_mgr._sessions[sid2].session_dir
+        assert sess2_dir.is_dir()
+        sess_mgr._sessions[sid2].last_access -= 120
+        sess_mgr._evict_expired()
+        assert not sess2_dir.exists()
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5.0)
+        conn.request(
+            "GET",
+            "/api/messages/chats",
+            headers={
+                "Authorization": f"Bearer {cfg.worker_auth_token}",
+                "X-Messages-Session": sid2,
+            },
+        )
+        resp = conn.getresponse()
+        body_raw = resp.read()
+        conn.close()
+        assert resp.status == 401
+        assert json.loads(body_raw)["error"] == "session_locked"
+    finally:
+        sess_mgr.close_all()
+        srv.shutdown()
+        srv.server_close()
+        thread.join(timeout=2.0)
+
+
+def test_restore_module_snapshots_staged_and_selective_clone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import plistlib
+
+    from iphone_backup_worker import onboarding, restore
+
+    cfg = _make_config(tmp_path)
+    dev = cfg.devices["willy-iphone"]
+    config.write_secret_file(cfg.restic_password_file, "restic-secret")
+
+    # 1. list_restic_snapshots parses and sorts newest-first
+    repo_dir = cfg.device_backup_root(dev.name) / "restic-repo"
+    repo_dir.mkdir(parents=True, exist_ok=True)
+    (repo_dir / "config").write_text("ok", encoding="utf-8")
+    fake_snaps = [
+        {"id": "1111aaaa2222bbbb", "short_id": "1111aaaa", "time": "2026-12-01T01:00:00Z"},
+        {"id": "9999cccc8888dddd", "short_id": "9999cccc", "time": "2026-12-30T01:00:00Z"},
+    ]
+    monkeypatch.setattr(
+        restore.subprocess,
+        "run",
+        lambda *_a, **_kw: subprocess.CompletedProcess(
+            [], 0, stdout=json.dumps(fake_snaps), stderr=""
+        ),
+    )
+    snaps = restore.list_restic_snapshots(cfg, dev.name)
+    assert [s["short_id"] for s in snaps] == ["9999cccc", "1111aaaa"]
+
+    # 2. Staged list/delete + traversal guard
+    staged_dir = cfg.device_backup_root(dev.name) / "restores" / "9999cccc"
+    (staged_dir / dev.udid).mkdir(parents=True, exist_ok=True)
+    (staged_dir / dev.udid / "Manifest.db").write_bytes(b"12345")
+    listed = restore.list_staged_restores(cfg, dev.name)
+    assert len(listed) == 1
+    assert listed[0]["stage_id"] == "9999cccc"
+    assert listed[0]["size_bytes"] == 5
+    with pytest.raises(ValueError):
+        restore.delete_staged_restore(cfg, dev.name, "../latest")
+    assert restore.delete_staged_restore(cfg, dev.name, "9999cccc") is True
+    assert not staged_dir.exists()
+
+    # 3. confirm_device mismatch returns 400 on POST /api/restore
+    srv = server.create_server(cfg, host="127.0.0.1", port=0)
+    port = srv.server_address[1]
+    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread.start()
+    try:
+        st, err = _http_req(
+            port,
+            "POST",
+            "/api/restore",
+            token=cfg.worker_auth_token,
+            body=json.dumps(
+                {
+                    "device": dev.name,
+                    "confirm_device": "wrong-name",
+                    "password": "pw",
+                    "mode": "full",
+                }
+            ).encode(),
+        )
+        assert st == 400
+        assert err["error"] == "invalid_request"
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        thread.join(timeout=2.0)
+
+    # 4. Non-USB device rejected cleanly
+    monkeypatch.setattr(
+        onboarding,
+        "list_usb_devices",
+        lambda: [{"udid": dev.udid, "connection_type": "Network"}],
+    )
+    res_net = restore.run_usb_restore_job(
+        config=cfg,
+        device=dev,
+        job_id="rst-net",
+        snapshot_id="latest",
+        mode="full",
+        password="pw",
+        safety_backup=False,
+        cancel_event=threading.Event(),
+    )
+    assert res_net.status == "failed"
+    assert "not connected over USB" in (res_net.error_message or "")
+
+    # 5. Selective clone does NOT mutate latest/ and sets IsFullBackup=False
+    latest_udid = cfg.device_backup_root(dev.name) / "latest" / dev.udid
+    _build_fake_ios_backup(latest_udid)
+    clone_root = tmp_path / "clone"
+    restore.prepare_selective_clone(
+        source_udid_dir=latest_udid,
+        clone_root=clone_root,
+        udid=dev.udid,
+        mode="messages",
+        password="",
+    )
+    orig_status = plistlib.loads((latest_udid / "Status.plist").read_bytes())
+    clone_status = plistlib.loads((clone_root / dev.udid / "Status.plist").read_bytes())
+    assert orig_status["IsFullBackup"] is True
+    assert clone_status["IsFullBackup"] is False
+    assert (latest_udid / "31" / "31bb7ba8914766d4ba40d6dfb6113c8b614be442").is_file()
+    assert not (clone_root / dev.udid / "31" / "31bb7ba8914766d4ba40d6dfb6113c8b614be442").exists()
+    assert (clone_root / dev.udid / "3d" / "3d0d7e5fb2ce288813306e4d4636395e047a3d28").is_file()

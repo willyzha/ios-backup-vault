@@ -7,6 +7,7 @@ import contextlib
 import inspect
 import json
 import logging
+import plistlib
 import subprocess
 import threading
 import time
@@ -18,7 +19,6 @@ from iphone_backup_worker.config import (
     DeviceConfig,
     WorkerConfig,
     load_devices_json,
-    read_device_passcode,
     save_devices_json,
     validate_device_name,
     write_secret_file,
@@ -421,6 +421,23 @@ def enable_device_encryption(
     )
 
 
+def _manifest_is_encrypted(latest_dir: Path, udid: str) -> bool:
+    """Return True if Manifest.plist under latest_dir reports IsEncrypted=True."""
+    for candidate in (
+        latest_dir / udid / "Manifest.plist",
+        latest_dir / "Manifest.plist",
+    ):
+        if not candidate.is_file():
+            continue
+        try:
+            data = plistlib.loads(candidate.read_bytes())
+        except Exception:
+            continue
+        if isinstance(data, dict) and bool(data.get("IsEncrypted")):
+            return True
+    return False
+
+
 def reload_devices_from_disk(config: WorkerConfig) -> dict[str, DeviceConfig]:
     """Merge persisted /config/devices.json into config.devices."""
     if config.devices_json_path.is_file():
@@ -506,7 +523,13 @@ def pair_usb_device(
     if config.devices_json_path.is_file():
         devices.update(load_devices_json(config.devices_json_path))
     devices.update(config.devices)
-    new_device = DeviceConfig(name=safe_name, udid=detected_udid, ip=clean_ip)
+    enc_flag = known.encryption_enabled if known else False
+    new_device = DeviceConfig(
+        name=safe_name,
+        udid=detected_udid,
+        ip=clean_ip,
+        encryption_enabled=enc_flag,
+    )
     devices[safe_name] = new_device
     save_devices_json(config.devices_json_path, devices)
     config.devices[safe_name] = new_device
@@ -522,7 +545,12 @@ def update_device_ip(config: WorkerConfig, name: str, ip: str | None) -> DeviceC
         raise KeyError(safe_name)
 
     clean_ip = ip.strip() if isinstance(ip, str) and ip.strip() else None
-    updated = DeviceConfig(name=existing.name, udid=existing.udid, ip=clean_ip)
+    updated = DeviceConfig(
+        name=existing.name,
+        udid=existing.udid,
+        ip=clean_ip,
+        encryption_enabled=existing.encryption_enabled,
+    )
 
     devices: dict[str, DeviceConfig] = {}
     if config.devices_json_path.is_file():
@@ -568,23 +596,25 @@ def configure_device_encryption(
     overwrite: bool = False,
     udid: str | None = None,
 ) -> dict[str, Any]:
-    """Save 0600 per-device backup password and enable encrypted backups over USB."""
+    """Enable encrypted backups over USB without persisting the iOS backup password."""
+    _ = overwrite
     safe_name = validate_device_name(name)
     reload_devices_from_disk(config)
-    pass_path = config.device_pass_path(safe_name)
 
-    if password is not None and password != "":
-        if pass_path.is_file() and not overwrite:
-            existing = read_device_passcode(config, safe_name)
-            if existing != password.rstrip("\r\n"):
-                raise ConfigError(
-                    f"Backup password for '{safe_name}' is already saved. "
-                    "Pass overwrite=true to update the saved password file."
-                )
-        write_secret_file(pass_path, password)
-        effective_password = password.rstrip("\r\n")
-    else:
-        effective_password = read_device_passcode(config, safe_name)
+    if not isinstance(password, str) or not password.rstrip("\r\n"):
+        raise ValueError(
+            "A non-empty iOS backup password is required (passwords are never stored on disk)."
+        )
+    effective_password = password.rstrip("\r\n")
+
+    legacy_pass_path = config.device_pass_path(safe_name)
+    if legacy_pass_path.is_file() or legacy_pass_path.is_symlink():
+        try:
+            if legacy_pass_path.resolve() != config.restic_password_file.resolve():
+                legacy_pass_path.unlink()
+                logger.info("Removed legacy stored password file: %s", legacy_pass_path)
+        except OSError as exc:
+            logger.warning("Failed removing legacy password file %s: %s", legacy_pass_path, exc)
 
     known = config.devices.get(safe_name)
     target_udid = (udid or "").strip() or (known.udid if known else None)
@@ -600,10 +630,26 @@ def configure_device_encryption(
     except Exception as exc:
         raise OnboardingError(f"Failed enabling encryption on '{safe_name}': {exc}") from exc
 
+    if known is not None:
+        updated = DeviceConfig(
+            name=known.name,
+            udid=known.udid,
+            ip=known.ip,
+            encryption_enabled=True,
+        )
+        devices: dict[str, DeviceConfig] = {}
+        if config.devices_json_path.is_file():
+            devices.update(load_devices_json(config.devices_json_path))
+        devices.update(config.devices)
+        devices[safe_name] = updated
+        save_devices_json(config.devices_json_path, devices)
+        config.devices[safe_name] = updated
+
     return {
         "device": safe_name,
         "status": "enabled" if newly_enabled else "already_enabled",
         "newly_enabled": newly_enabled,
+        "encryption_enabled": True,
     }
 
 
@@ -621,13 +667,13 @@ def describe_devices(
     items: list[dict[str, Any]] = []
     for name in sorted(config.devices):
         dev = config.devices[name]
-        pass_path = config.device_pass_path(name)
-        has_pass = pass_path.is_file() and bool(pass_path.read_text(encoding="utf-8").strip())
         dev_root = config.device_backup_root(name)
         latest_dir = dev_root / "latest"
-        archive_dir = dev_root / "imessage-archive"
         restic_dir = dev_root / "restic-repo"
         has_backup = has_existing_backup(latest_dir, dev.udid)
+        encryption_enabled = bool(
+            dev.encryption_enabled or _manifest_is_encrypted(latest_dir, dev.udid)
+        )
         job_info = (last_jobs or {}).get(dev.name) or {}
         raw_persisted = job_info.get("last_succeeded_bytes")
         persisted_bytes = (
@@ -650,10 +696,10 @@ def describe_devices(
                 "name": dev.name,
                 "udid": dev.udid,
                 "ip": dev.ip,
-                "has_backup_password": has_pass,
+                "encryption_enabled": encryption_enabled,
+                "has_backup_password": encryption_enabled,
                 "has_latest_backup": has_backup,
-                "has_imessage_archive": (archive_dir / "index.html").is_file()
-                or (archive_dir.is_dir() and any(archive_dir.iterdir())),
+                "has_imessage_archive": False,
                 "has_restic_repo": (restic_dir / "config").is_file(),
                 "latest_bytes": latest_bytes,
                 "size_pending": size_pending,

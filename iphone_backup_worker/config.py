@@ -5,12 +5,16 @@ from __future__ import annotations
 import errno
 import fcntl
 import json
+import logging
 import os
 import re
+import shutil
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterator
+
+logger = logging.getLogger(__name__)
 
 DEVICE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
@@ -51,6 +55,7 @@ class DeviceConfig:
     name: str
     udid: str
     ip: str | None = None
+    encryption_enabled: bool = False
 
     def __post_init__(self) -> None:
         self.name = validate_device_name(self.name)
@@ -60,6 +65,7 @@ class DeviceConfig:
         if self.ip is not None:
             stripped = self.ip.strip()
             self.ip = stripped if stripped else None
+        self.encryption_enabled = bool(self.encryption_enabled)
 
 
 @dataclass(slots=True)
@@ -139,8 +145,14 @@ class WorkerConfig:
         raw_devices = env.get("DEVICES", "").strip()
         if raw_devices:
             for name, dev in parse_devices_env(raw_devices).items():
-                if dev.ip is None and name in devices and devices[name].udid == dev.udid:
-                    dev = DeviceConfig(name=name, udid=dev.udid, ip=devices[name].ip)
+                existing = devices.get(name)
+                if existing is not None and existing.udid == dev.udid:
+                    dev = DeviceConfig(
+                        name=name,
+                        udid=dev.udid,
+                        ip=dev.ip if dev.ip is not None else existing.ip,
+                        encryption_enabled=existing.encryption_enabled,
+                    )
                 devices[name] = dev
 
         return cls(
@@ -229,7 +241,17 @@ def load_devices_json(path: Path) -> dict[str, DeviceConfig]:
             ip = value.get("ip")
             if ip is not None and not isinstance(ip, str):
                 raise ConfigError(f"Device '{safe_name}' in {path} has non-string 'ip'")
-            parsed[safe_name] = DeviceConfig(name=safe_name, udid=udid, ip=ip)
+            enc = value.get("encryption_enabled", False)
+            if not isinstance(enc, bool):
+                raise ConfigError(
+                    f"Device '{safe_name}' in {path} has non-boolean 'encryption_enabled'"
+                )
+            parsed[safe_name] = DeviceConfig(
+                name=safe_name,
+                udid=udid,
+                ip=ip,
+                encryption_enabled=enc,
+            )
         else:
             raise ConfigError(f"Device '{safe_name}' in {path} must be object or UDID string")
     return parsed
@@ -238,17 +260,81 @@ def load_devices_json(path: Path) -> dict[str, DeviceConfig]:
 def save_devices_json(path: Path, devices: dict[str, DeviceConfig]) -> None:
     """Atomically write device mappings to /config/devices.json."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    payload: dict[str, dict[str, str]] = {}
+    payload: dict[str, dict[str, object]] = {}
     for name in sorted(devices):
         dev = devices[name]
-        entry: dict[str, str] = {"udid": dev.udid}
+        entry: dict[str, object] = {"udid": dev.udid}
         if dev.ip:
             entry["ip"] = dev.ip
+        if dev.encryption_enabled:
+            entry["encryption_enabled"] = True
         payload[dev.name] = entry
 
     tmp_path = path.with_name(f".{path.name}.tmp.{os.getpid()}")
     tmp_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
     os.replace(tmp_path, path)
+
+
+def cleanup_legacy_plaintext(config: WorkerConfig) -> dict[str, int]:
+    """Delete legacy stored device passwords and unencrypted iMessage HTML archives.
+
+    Always preserves ``config.restic_password_file`` and all encrypted ``latest/``
+    and ``restic-repo/`` directories.
+    """
+    pass_removed = 0
+    archive_removed = 0
+
+    restic_resolved: Path | None = None
+    try:
+        restic_resolved = config.restic_password_file.resolve()
+    except OSError:
+        restic_resolved = config.restic_password_file
+
+    secrets_dir = config.secrets_dir
+    if secrets_dir.is_dir():
+        for entry in sorted(secrets_dir.glob("*.pass")):
+            try:
+                if entry.resolve() == restic_resolved:
+                    continue
+            except OSError:
+                if entry.name == config.restic_password_file.name:
+                    continue
+            if entry.is_file() or entry.is_symlink():
+                try:
+                    entry.unlink()
+                    pass_removed += 1
+                    logger.info("Removed legacy stored device password file: %s", entry)
+                except OSError as exc:
+                    logger.warning("Failed removing legacy password file %s: %s", entry, exc)
+
+    backup_root = config.backup_root
+    if backup_root.is_dir():
+        for dev_dir in sorted(backup_root.iterdir()):
+            if not dev_dir.is_dir():
+                continue
+            for child in sorted(dev_dir.iterdir()):
+                name = child.name
+                is_legacy_archive = (
+                    name == "imessage-archive"
+                    or name.startswith("imessage-archive.staging.")
+                    or name.startswith("imessage-archive.old.")
+                )
+                if not is_legacy_archive:
+                    continue
+                try:
+                    if child.is_symlink() or child.is_file():
+                        child.unlink()
+                    else:
+                        shutil.rmtree(child)
+                    archive_removed += 1
+                    logger.info("Removed legacy unencrypted archive path: %s", child)
+                except OSError as exc:
+                    logger.warning("Failed removing legacy archive %s: %s", child, exc)
+
+    return {
+        "pass_files_removed": pass_removed,
+        "archive_dirs_removed": archive_removed,
+    }
 
 
 def read_device_passcode(config: WorkerConfig, device_name: str) -> str:
