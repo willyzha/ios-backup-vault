@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import hmac
+import inspect
 import ipaddress
 import json
 import logging
 import os
 import signal
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import replace
 from http import HTTPStatus
@@ -94,6 +96,7 @@ class JobManager:
         self._worker_thread: threading.Thread | None = None
         self._active_file_lock: JobFileLock | None = None
         self._onboarding_active: str | None = None
+        self._job_started_mono: float | None = None
 
     def reload_devices(self) -> None:
         with self._lock:
@@ -137,6 +140,8 @@ class JobManager:
             except ConfigError as exc:
                 logger.warning("Failed reloading devices.json during status: %s", exc)
             current = self._current_job.to_dict() if self._current_job is not None else None
+            if current is not None and self._job_started_mono is not None:
+                current["duration_seconds"] = max(0, int(time.monotonic() - self._job_started_mono))
             last = self._last_job.to_dict() if self._last_job is not None else None
             busy = self._current_job is not None or self._onboarding_active is not None
             devices = self.config.configured_device_names()
@@ -207,9 +212,19 @@ class JobManager:
             )
 
             initial_stage = "export" if export_only else ("backup" if usb_mode else "tunnel")
+            initial_detail = (
+                "Exporting iMessage HTML archive…"
+                if export_only
+                else (
+                    "Waiting for device unlock / backup start…"
+                    if usb_mode
+                    else "Connecting to device over Wi-Fi…"
+                )
+            )
             cancel_event = threading.Event()
             self._cancel_event = cancel_event
             self._active_file_lock = file_lock
+            self._job_started_mono = time.monotonic()
             self._current_job = JobResult(
                 job_id=job_id,
                 device=device.name,
@@ -222,6 +237,8 @@ class JobManager:
                 stage=initial_stage,
                 backup_bytes=None,
                 export_messages_count=None,
+                progress_percent=None,
+                progress_detail=initial_detail,
             )
 
             thread = threading.Thread(
@@ -249,9 +266,49 @@ class JobManager:
         }
 
     def _update_stage(self, job_id: str, stage: str) -> None:
+        stage_defaults = {
+            "tunnel": "Connecting to device over Wi-Fi…",
+            "backup": "Backing up device…",
+            "export": "Exporting iMessage HTML archive…",
+            "restic": "Creating restic snapshot…",
+            "cleanup": "Finalizing backup and permissions…",
+            "done": "Completed",
+        }
+        with self._lock:
+            if (
+                self._current_job is not None
+                and self._current_job.job_id == job_id
+                and self._current_job.stage != stage
+            ):
+                self._current_job = replace(
+                    self._current_job,
+                    stage=stage,
+                    progress_percent=None,
+                    progress_detail=stage_defaults.get(stage, stage),
+                )
+
+    def _update_progress(
+        self,
+        job_id: str,
+        percent: float | None,
+        detail: str | None,
+    ) -> None:
         with self._lock:
             if self._current_job is not None and self._current_job.job_id == job_id:
-                self._current_job = replace(self._current_job, stage=stage)
+                updates: dict[str, object] = {"progress_percent": percent}
+                if detail is not None:
+                    updates["progress_detail"] = detail
+                self._current_job = replace(self._current_job, **updates)  # type: ignore[arg-type]
+
+    @staticmethod
+    def _accepts_kwarg(fn: Callable[..., Any], name: str) -> bool:
+        try:
+            sig = inspect.signature(fn)
+        except (TypeError, ValueError):
+            return False
+        return name in sig.parameters or any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+        )
 
     def _run_job_thread(
         self,
@@ -268,22 +325,34 @@ class JobManager:
         try:
             self.inhibit_manager.acquire()
             if export_only:
-                result = self.runner.run_export_only(
-                    device_name=device.name,
-                    job_id=job_id,
-                    cancel_event=cancel_event,
-                    with_restic=with_restic,
-                    udid=device.udid,
-                )
+                exp_kwargs: dict[str, Any] = {
+                    "device_name": device.name,
+                    "job_id": job_id,
+                    "cancel_event": cancel_event,
+                    "with_restic": with_restic,
+                    "udid": device.udid,
+                }
+                if self._accepts_kwarg(self.runner.run_export_only, "stage_callback"):
+                    exp_kwargs["stage_callback"] = lambda stage: self._update_stage(job_id, stage)
+                if self._accepts_kwarg(self.runner.run_export_only, "progress_callback"):
+                    exp_kwargs["progress_callback"] = lambda pct, detail: self._update_progress(
+                        job_id, pct, detail
+                    )
+                result = self.runner.run_export_only(**exp_kwargs)
             else:
-                result = self.runner.run_backup_job(
-                    device=device,
-                    job_id=job_id,
-                    cancel_event=cancel_event,
-                    passcode_wait_timeout=wait_timeout,
-                    usb_mode=usb_mode,
-                    stage_callback=lambda stage: self._update_stage(job_id, stage),
-                )
+                bak_kwargs: dict[str, Any] = {
+                    "device": device,
+                    "job_id": job_id,
+                    "cancel_event": cancel_event,
+                    "passcode_wait_timeout": wait_timeout,
+                    "usb_mode": usb_mode,
+                    "stage_callback": lambda stage: self._update_stage(job_id, stage),
+                }
+                if self._accepts_kwarg(self.runner.run_backup_job, "progress_callback"):
+                    bak_kwargs["progress_callback"] = lambda pct, detail: self._update_progress(
+                        job_id, pct, detail
+                    )
+                result = self.runner.run_backup_job(**bak_kwargs)
         except Exception as exc:
             logger.exception("Unhandled error in backup thread for %s", job_id)
             with self._lock:
@@ -315,6 +384,7 @@ class JobManager:
                         self._cancel_event = None
                         self._active_file_lock = None
                         self._worker_thread = None
+                        self._job_started_mono = None
 
     def cancel_active_job(self) -> tuple[int, dict[str, Any]]:
         with self._lock:

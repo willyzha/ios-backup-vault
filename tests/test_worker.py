@@ -1672,3 +1672,257 @@ def test_cli_detect_usb_udid_falls_back_to_onboarding_list(
         lambda: [{"udid": "00008130-FALLBACK", "connection_type": "USB"}],
     )
     assert cli.detect_usb_udid() == "00008130-FALLBACK"
+
+
+def test_progress_parsers() -> None:
+    rich_frame = (
+        "\r\x1b[2Kbackup \x1b[38;5;197m━━\x1b[0m "
+        "\x1b[35m 45%\x1b[0m \x1b[32m 45/100\x1b[0m  \x1b[36m0:03:12\x1b[0m"
+    )
+    assert runner.parse_backup_progress(rich_frame) == (45.0, "0:03:12")
+
+    zero_frame = (
+        "\r\x1b[2Kbackup \x1b[35m  0%\x1b[0m \x1b[32m  0/100\x1b[0m  \x1b[36m-:--:--\x1b[0m"
+    )
+    assert runner.parse_backup_progress(zero_frame) == (0.0, None)
+    assert runner.parse_backup_progress("Starting backup...") == (None, None)
+
+    assert runner.parse_export_progress("Exporting chats 64%") == (
+        64.0,
+        "Exporting iMessage archive (64%)",
+    )
+    assert runner.parse_export_progress("Processing 1200/2000") == (
+        60.0,
+        "Exporting iMessage archive (1,200 / 2,000)",
+    )
+    assert runner.parse_export_progress("Enter password:") == (None, None)
+
+    status_line = json.dumps(
+        {
+            "message_type": "status",
+            "percent_done": 0.5,
+            "bytes_done": 512 * 1024 * 1024,
+            "total_bytes": 1024 * 1024 * 1024,
+            "seconds_remaining": 125,
+        }
+    )
+    pct, detail = runner.parse_restic_progress(status_line)
+    assert pct == 50.0
+    assert detail == "Archiving snapshot (50% · 512.0 MB / 1.0 GB · ETA 2m 05s)"
+
+    summary_line = json.dumps({"message_type": "summary", "total_files_processed": 42})
+    assert runner.parse_restic_progress(summary_line) == (100.0, "Restic snapshot complete")
+    assert runner.parse_restic_progress("not json") == (None, None)
+
+
+def test_backup_stage_reports_live_progress_and_ignores_zero_percent_for_transfer_start(
+    tmp_path: Path,
+) -> None:
+    cfg = _make_config(tmp_path)
+    _seed_secrets(cfg)
+    device = cfg.devices["willy-iphone"]
+    latest_dir = cfg.device_backup_root(device.name) / "latest"
+    latest_dir.mkdir(parents=True, exist_ok=True)
+
+    # 1. Stalling at Rich's initial 0% frame MUST still trigger passcode_timeout
+    clock = {"t": 100.0}
+
+    def fake_time() -> float:
+        val = clock["t"]
+        clock["t"] += 20.0
+        return val
+
+    r_stall = runner.BackupRunner(cfg, time_fn=fake_time)
+    zero_chunk = b"\r\x1b[2Kbackup \x1b[35m  0%\x1b[0m \x1b[32m  0/100\x1b[0m  -:--:--"
+    with (
+        mock.patch.object(
+            runner.subprocess,
+            "Popen",
+            return_value=_FakePopen(chunks=[zero_chunk], returncode=None),
+        ),
+        mock.patch.object(runner.selectors, "DefaultSelector", _FakeSelector),
+        mock.patch.object(runner.os, "set_blocking"),
+        mock.patch.object(runner, "_terminate_process_group"),
+    ):
+        with pytest.raises(runner.BackupJobError) as exc_info:
+            r_stall._run_backup_stage(
+                device=device,
+                latest_dir=latest_dir,
+                usb_mode=True,
+                passcode_wait_timeout=30,
+                hard_deadline=10_000.0,
+                cancel_event=threading.Event(),
+                on_transfer_start=lambda: None,
+            )
+    assert exc_info.value.error_code == "passcode_timeout"
+
+    # 2. 0% -> 25% -> 75% sets TTY env, triggers on_transfer_start at 25%, and reports progress
+    captured_envs: list[dict[str, str]] = []
+    progress_events: list[tuple[float | None, str | None]] = []
+    transfer_starts = 0
+
+    def fake_popen(_cmd: list[str], **kwargs: object) -> _FakePopen:
+        captured_envs.append(kwargs["env"])  # type: ignore[arg-type]
+        return _FakePopen(
+            chunks=[
+                b"\r\x1b[2Kbackup   0%   0/100  -:--:--",
+                b"\r\x1b[2Kbackup  25%  25/100  0:04:00",
+                b"\r\x1b[2Kbackup  75%  75/100  0:01:10",
+            ],
+            returncode=0,
+            polls_before_exit=4,
+        )
+
+    def on_start() -> None:
+        nonlocal transfer_starts
+        transfer_starts += 1
+
+    r_ok = runner.BackupRunner(cfg)
+    with (
+        mock.patch.object(runner.subprocess, "Popen", side_effect=fake_popen),
+        mock.patch.object(runner.selectors, "DefaultSelector", _FakeSelector),
+        mock.patch.object(runner.os, "set_blocking"),
+        mock.patch.object(runner, "_terminate_process_group"),
+    ):
+        r_ok._run_backup_stage(
+            device=device,
+            latest_dir=latest_dir,
+            usb_mode=False,
+            passcode_wait_timeout=300,
+            hard_deadline=1e12,
+            cancel_event=threading.Event(),
+            on_transfer_start=on_start,
+            progress_callback=lambda pct, detail: progress_events.append((pct, detail)),
+        )
+
+    assert transfer_starts == 1
+    assert [p for p, _ in progress_events] == [0.0, 25.0, 75.0]
+    assert "Waiting for device unlock" in (progress_events[0][1] or "")
+    assert progress_events[1][1] == "Backing up device (25% · ETA 0:04:00)"
+    assert progress_events[2][1] == "Backing up device (75% · ETA 0:01:10)"
+    assert captured_envs[0]["TTY_COMPATIBLE"] == "1"
+    assert captured_envs[0]["TTY_INTERACTIVE"] == "1"
+    assert captured_envs[0]["TERM"] == "xterm-256color"
+
+
+def test_restic_stage_streams_json_progress(tmp_path: Path) -> None:
+    cfg = _make_config(tmp_path)
+    _seed_secrets(cfg)
+    r = runner.BackupRunner(cfg)
+    device_root = cfg.device_backup_root("willy-iphone")
+    latest_dir = device_root / "latest"
+    latest_dir.mkdir(parents=True, exist_ok=True)
+
+    captured_cmds: list[list[str]] = []
+    captured_envs: list[dict[str, str] | None] = []
+    progress_events: list[tuple[float | None, str | None]] = []
+
+    status_json = (
+        json.dumps(
+            {
+                "message_type": "status",
+                "percent_done": 0.4,
+                "bytes_done": 400 * 1024 * 1024,
+                "total_bytes": 1000 * 1024 * 1024,
+                "seconds_remaining": 60,
+            }
+        )
+        + "\n"
+    ).encode("utf-8")
+    summary_json = (json.dumps({"message_type": "summary"}) + "\n").encode("utf-8")
+
+    def fake_popen(cmd: list[str], **kwargs: object) -> _FakePopen:
+        captured_cmds.append(cmd)
+        captured_envs.append(kwargs.get("env"))  # type: ignore[arg-type]
+        if "backup" in cmd:
+            return _FakePopen(chunks=[status_json, summary_json], returncode=0, polls_before_exit=3)
+        return _FakePopen(chunks=[], returncode=0)
+
+    with (
+        mock.patch.object(runner.subprocess, "Popen", side_effect=fake_popen),
+        mock.patch.object(runner.selectors, "DefaultSelector", _FakeSelector),
+        mock.patch.object(runner.os, "set_blocking"),
+        mock.patch.object(runner, "_terminate_process_group"),
+    ):
+        r._run_restic_stage(
+            device_root=device_root,
+            restic_pass_file=cfg.restic_password_file,
+            targets=[latest_dir],
+            hard_deadline=1e12,
+            cancel_event=threading.Event(),
+            progress_callback=lambda pct, detail: progress_events.append((pct, detail)),
+        )
+
+    backup_idx = next(i for i, c in enumerate(captured_cmds) if "backup" in c)
+    assert "--json" in captured_cmds[backup_idx]
+    assert captured_envs[backup_idx] is not None
+    assert captured_envs[backup_idx]["RESTIC_PROGRESS_FPS"] == "1"  # type: ignore[index]
+    assert (40.0, "Archiving snapshot (40% · 400.0 MB / 1000.0 MB · ETA 1m 00s)") in progress_events
+    assert (100.0, "Restic snapshot complete") in progress_events
+
+
+def test_server_status_exposes_live_progress_and_duration(tmp_path: Path) -> None:
+    cfg = _make_config(tmp_path)
+    started = threading.Event()
+    gate = threading.Event()
+
+    class _ProgressRunner:
+        def run_backup_job(
+            self,
+            device: config.DeviceConfig,
+            job_id: str,
+            cancel_event: threading.Event,
+            passcode_wait_timeout: int | None = None,
+            usb_mode: bool = False,
+            stage_callback: object = None,
+            progress_callback: object = None,
+        ) -> runner.JobResult:
+            _ = (cancel_event, passcode_wait_timeout, usb_mode)
+            stage_callback("backup")  # type: ignore[operator]
+            progress_callback(42.5, "Backing up device (42% · ETA 0:03:10)")  # type: ignore[operator]
+            started.set()
+            gate.wait(timeout=2.0)
+            return runner.JobResult(
+                job_id=job_id,
+                device=device.name,
+                status="succeeded",
+                error_code=None,
+                error_message=None,
+                started_at="2026-12-30T10:00:00Z",
+                finished_at="2026-12-30T10:00:05Z",
+                duration_seconds=5,
+                stage="done",
+                backup_bytes=1024,
+            )
+
+    mgr = server.JobManager(cfg, runner=_ProgressRunner())  # type: ignore[arg-type]
+    srv = server.create_server(cfg, host="127.0.0.1", port=0, manager=mgr)
+    port = srv.server_address[1]
+    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread.start()
+    try:
+        st, _ = _http_req(
+            port,
+            "POST",
+            "/backup",
+            token=cfg.worker_auth_token,
+            body=b'{"device":"willy-iphone","usb_mode":true}',
+        )
+        assert st == 202
+        assert started.wait(timeout=2.0)
+
+        st, body = _http_req(port, "GET", "/status", token=cfg.worker_auth_token)
+        assert st == 200
+        current = body["current_job"]
+        assert isinstance(current, dict)
+        assert current["stage"] == "backup"
+        assert current["progress_percent"] == 42.5
+        assert current["progress_detail"] == "Backing up device (42% · ETA 0:03:10)"
+        assert isinstance(current["duration_seconds"], int)
+        assert current["duration_seconds"] >= 0
+    finally:
+        gate.set()
+        mgr.shutdown(wait_timeout=2.0)
+        srv.shutdown()
+        srv.server_close()
+        thread.join(timeout=2.0)

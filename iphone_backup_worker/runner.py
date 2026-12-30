@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import errno
 import fcntl
+import json
 import logging
 import os
 import pty
@@ -42,8 +43,12 @@ _TRANSFER_INDICATORS = (
     "backup completed",
     "finished",
     "progress",
-    "%",
 )
+
+_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+_PERCENT_RE = re.compile(r"(?<!\d)(\d{1,3}(?:\.\d+)?)\s*%")
+_ETA_RE = re.compile(r"\b(\d+:\d{2}:\d{2})\b")
+_RATIO_RE = re.compile(r"\b(\d+)\s*/\s*(\d+)\b")
 
 _PAIRING_EXPIRED_PATTERNS = (
     "invalidhostid",
@@ -113,6 +118,8 @@ class JobResult:
     stage: str
     backup_bytes: int | None
     export_messages_count: int | None = None
+    progress_percent: float | None = None
+    progress_detail: str | None = None
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -127,7 +134,113 @@ class JobResult:
             "stage": self.stage,
             "backup_bytes": self.backup_bytes,
             "export_messages_count": self.export_messages_count,
+            "progress_percent": self.progress_percent,
+            "progress_detail": self.progress_detail,
         }
+
+
+def _fmt_bytes(num_bytes: int | float) -> str:
+    value = float(max(0, num_bytes))
+    units = ("B", "KB", "MB", "GB", "TB")
+    idx = 0
+    while value >= 1024.0 and idx < len(units) - 1:
+        value /= 1024.0
+        idx += 1
+    return f"{value:.0f} {units[idx]}" if idx == 0 else f"{value:.1f} {units[idx]}"
+
+
+def _fmt_duration(seconds: int | float) -> str:
+    total = max(0, int(seconds))
+    hours, rem = divmod(total, 3600)
+    minutes, secs = divmod(rem, 60)
+    if hours > 0:
+        return f"{hours}h {minutes:02d}m"
+    if minutes > 0:
+        return f"{minutes}m {secs:02d}s"
+    return f"{secs}s"
+
+
+def _strip_ansi(text: str) -> str:
+    return _ANSI_ESCAPE_RE.sub("", text)
+
+
+def _is_number(value: object) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def parse_backup_progress(text: str) -> tuple[float | None, str | None]:
+    """Parse percentage and optional ETA from pymobiledevice3 Rich progress output."""
+    cleaned = _strip_ansi(text)
+    for line in reversed(re.split(r"[\r\n]+", cleaned)):
+        line = line.strip()
+        if not line:
+            continue
+        pct_match = _PERCENT_RE.search(line)
+        if not pct_match:
+            continue
+        pct = round(min(100.0, max(0.0, float(pct_match.group(1)))), 1)
+        eta_match = _ETA_RE.search(line)
+        eta = eta_match.group(1) if eta_match else None
+        return (pct, eta)
+    return (None, None)
+
+
+def parse_export_progress(text: str) -> tuple[float | None, str | None]:
+    """Parse percentage or done/total ratio from imessage-exporter PTY output."""
+    cleaned = _strip_ansi(text)
+    for line in reversed(re.split(r"[\r\n]+", cleaned)):
+        line = line.strip()
+        if not line:
+            continue
+        pct_match = _PERCENT_RE.search(line)
+        if pct_match:
+            pct = round(min(100.0, max(0.0, float(pct_match.group(1)))), 1)
+            return (pct, f"Exporting iMessage archive ({pct:.0f}%)")
+        ratio_match = _RATIO_RE.search(line)
+        if ratio_match:
+            done = int(ratio_match.group(1))
+            total = int(ratio_match.group(2))
+            if total > 0 and 0 <= done <= total:
+                pct = round(done * 100.0 / total, 1)
+                return (pct, f"Exporting iMessage archive ({done:,} / {total:,})")
+    return (None, None)
+
+
+def parse_restic_progress(line: str) -> tuple[float | None, str | None]:
+    """Parse a single newline-delimited JSON line emitted by `restic backup --json`."""
+    stripped = line.strip()
+    if not stripped or not stripped.startswith("{"):
+        return (None, None)
+    try:
+        data = json.loads(stripped)
+    except json.JSONDecodeError:
+        return (None, None)
+    if not isinstance(data, dict):
+        return (None, None)
+
+    msg_type = data.get("message_type")
+    if msg_type == "status":
+        raw_pct = data.get("percent_done")
+        pct: float | None = None
+        if _is_number(raw_pct):
+            pct = round(min(100.0, max(0.0, float(raw_pct) * 100.0)), 1)
+        bytes_done = data.get("bytes_done")
+        total_bytes = data.get("total_bytes")
+        eta = data.get("seconds_remaining")
+        if _is_number(total_bytes) and float(total_bytes) > 0 and pct is not None:
+            done_val = float(bytes_done) if _is_number(bytes_done) else 0.0
+            detail = (
+                f"Archiving snapshot ({pct:.0f}% · "
+                f"{_fmt_bytes(done_val)} / {_fmt_bytes(float(total_bytes))}"
+            )
+            if _is_number(eta) and float(eta) > 0:
+                detail += f" · ETA {_fmt_duration(float(eta))}"
+            detail += ")"
+            return (pct, detail)
+        return (pct, "Scanning files for restic snapshot…")
+    if msg_type == "summary":
+        return (100.0, "Restic snapshot complete")
+    return (None, None)
 
 
 def utc_now_iso() -> str:
@@ -276,6 +389,7 @@ class BackupRunner:
         passcode_wait_timeout: int | None = None,
         usb_mode: bool = False,
         stage_callback: Callable[[str], None] | None = None,
+        progress_callback: Callable[[float | None, str | None], None] | None = None,
     ) -> JobResult:
         """Run full pipeline: backup2 -> imessage-exporter atomic swap -> restic."""
         started_at = utc_now_iso()
@@ -297,8 +411,18 @@ class BackupRunner:
             if stage_callback:
                 stage_callback(stage)
 
+        def report_progress(pct: float | None, detail: str | None) -> None:
+            if progress_callback:
+                progress_callback(pct, detail)
+
         try:
             set_stage(current_stage)
+            report_progress(
+                None,
+                "Waiting for device unlock / backup start…"
+                if usb_mode
+                else "Connecting over Wi-Fi…",
+            )
             try:
                 password = read_device_passcode(self.config, device.name)
                 restic_pass_file = read_restic_password_file(self.config)
@@ -314,9 +438,11 @@ class BackupRunner:
                 hard_deadline=hard_deadline,
                 cancel_event=cancel_event,
                 on_transfer_start=lambda: set_stage("backup"),
+                progress_callback=report_progress,
             )
 
             set_stage("export")
+            report_progress(None, "Exporting iMessage HTML archive…")
             backup_udid_dir = find_backup_udid_dir(latest_dir, udid=device.udid)
             archive_dir = self._run_export_stage(
                 device_root=device_root,
@@ -325,18 +451,22 @@ class BackupRunner:
                 job_id=job_id,
                 hard_deadline=hard_deadline,
                 cancel_event=cancel_event,
+                progress_callback=report_progress,
             )
 
             set_stage("restic")
+            report_progress(None, "Checking restic repository…")
             self._run_restic_stage(
                 device_root=device_root,
                 restic_pass_file=restic_pass_file,
                 targets=[latest_dir, archive_dir],
                 hard_deadline=hard_deadline,
                 cancel_event=cancel_event,
+                progress_callback=report_progress,
             )
 
             set_stage("cleanup")
+            report_progress(None, "Finalizing permissions and backup size…")
             chown_recursive(device_root, self.config.puid, self.config.pgid)
             backup_bytes = compute_dir_size(latest_dir)
             set_stage("done")
@@ -391,6 +521,8 @@ class BackupRunner:
         cancel_event: threading.Event,
         with_restic: bool = False,
         udid: str | None = None,
+        stage_callback: Callable[[str], None] | None = None,
+        progress_callback: Callable[[float | None, str | None], None] | None = None,
     ) -> JobResult:
         """Run imessage-exporter atomic swap (and optional restic) on existing latest backup."""
         safe_name = validate_device_name(device_name)
@@ -400,7 +532,17 @@ class BackupRunner:
         device_root = self.config.device_backup_root(safe_name)
         latest_dir = device_root / "latest"
 
+        def set_stage(stage: str) -> None:
+            if stage_callback:
+                stage_callback(stage)
+
+        def report_progress(pct: float | None, detail: str | None) -> None:
+            if progress_callback:
+                progress_callback(pct, detail)
+
         try:
+            set_stage("export")
+            report_progress(None, "Exporting iMessage HTML archive…")
             try:
                 password = read_device_passcode(self.config, safe_name)
                 restic_pass_file = read_restic_password_file(self.config) if with_restic else None
@@ -415,9 +557,12 @@ class BackupRunner:
                 job_id=job_id,
                 hard_deadline=hard_deadline,
                 cancel_event=cancel_event,
+                progress_callback=report_progress,
             )
 
             if with_restic and restic_pass_file is not None:
+                set_stage("restic")
+                report_progress(None, "Checking restic repository…")
                 targets = [p for p in (latest_dir, archive_dir) if p.exists()]
                 self._run_restic_stage(
                     device_root=device_root,
@@ -425,9 +570,13 @@ class BackupRunner:
                     targets=targets,
                     hard_deadline=hard_deadline,
                     cancel_event=cancel_event,
+                    progress_callback=report_progress,
                 )
 
+            set_stage("cleanup")
+            report_progress(None, "Finalizing permissions and backup size…")
             chown_recursive(device_root, self.config.puid, self.config.pgid)
+            set_stage("done")
             return JobResult(
                 job_id=job_id,
                 device=safe_name,
@@ -466,6 +615,7 @@ class BackupRunner:
         hard_deadline: float,
         cancel_event: threading.Event,
         on_transfer_start: Callable[[], None],
+        progress_callback: Callable[[float | None, str | None], None] | None = None,
     ) -> None:
         stage = "backup" if usb_mode else "tunnel"
         cmd = ["pymobiledevice3", "backup2", "backup"]
@@ -475,11 +625,20 @@ class BackupRunner:
             cmd.append("--remotepairing")
         cmd.extend(["--udid", device.udid, str(latest_dir)])
 
+        backup_env = {
+            **os.environ,
+            "TTY_COMPATIBLE": "1",
+            "TTY_INTERACTIVE": "1",
+            "TERM": "xterm-256color",
+            "COLUMNS": "120",
+        }
+
         try:
             proc = subprocess.Popen(
                 cmd,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
+                env=backup_env,
                 start_new_session=True,
                 bufsize=0,
             )
@@ -489,6 +648,8 @@ class BackupRunner:
             ) from exc
 
         output_chunks: list[str] = []
+        pending_buf = ""
+        last_progress: tuple[float | None, str | None] = (None, None)
         transfer_started = False
         passcode_deadline = self._time_fn() + passcode_wait_timeout
         initial_dir_snapshot = self._snapshot_dir_state(latest_dir)
@@ -520,16 +681,31 @@ class BackupRunner:
                     if chunk:
                         text = chunk.decode("utf-8", errors="replace")
                         output_chunks.append(text)
-                        if not transfer_started and self._looks_like_transfer(text):
+                        combined = pending_buf + text
+                        pct, eta = parse_backup_progress(combined)
+                        pending_buf = re.split(r"[\r\n]+", combined)[-1][-512:]
+                        if not transfer_started and self._looks_like_transfer(combined):
                             transfer_started = True
                             stage = "backup"
                             on_transfer_start()
+                        if pct is not None:
+                            if pct == 0.0 and not transfer_started:
+                                detail = "Waiting for device unlock / preparing backup…"
+                            elif eta:
+                                detail = f"Backing up device ({pct:.0f}% · ETA {eta})"
+                            else:
+                                detail = f"Backing up device ({pct:.0f}%)"
+                            if progress_callback and (pct, detail) != last_progress:
+                                last_progress = (pct, detail)
+                                progress_callback(pct, detail)
 
                 if not transfer_started:
                     if self._snapshot_dir_state(latest_dir) != initial_dir_snapshot:
                         transfer_started = True
                         stage = "backup"
                         on_transfer_start()
+                        if progress_callback and last_progress[0] is None:
+                            progress_callback(None, "Backing up device…")
 
                 rc = proc.poll()
                 if rc is not None:
@@ -580,8 +756,11 @@ class BackupRunner:
 
     @staticmethod
     def _looks_like_transfer(text: str) -> bool:
-        lower = text.lower()
-        return any(ind in lower for ind in _TRANSFER_INDICATORS)
+        lower = _strip_ansi(text).lower()
+        if any(ind in lower for ind in _TRANSFER_INDICATORS):
+            return True
+        pct, _eta = parse_backup_progress(text)
+        return pct is not None and pct > 0.0
 
     @staticmethod
     def _snapshot_dir_state(root: Path) -> tuple[int, int]:
@@ -611,6 +790,7 @@ class BackupRunner:
         job_id: str,
         hard_deadline: float,
         cancel_event: threading.Event,
+        progress_callback: Callable[[float | None, str | None], None] | None = None,
     ) -> Path:
         staging_dir = device_root / f"imessage-archive.staging.{job_id}"
         archive_dir = device_root / "imessage-archive"
@@ -639,6 +819,7 @@ class BackupRunner:
                 password=password,
                 hard_deadline=hard_deadline,
                 cancel_event=cancel_event,
+                progress_callback=progress_callback,
             )
 
             if not staging_dir.is_dir() or not any(staging_dir.rglob("*.html")):
@@ -682,6 +863,7 @@ class BackupRunner:
         password: str,
         hard_deadline: float,
         cancel_event: threading.Event,
+        progress_callback: Callable[[float | None, str | None], None] | None = None,
     ) -> None:
         master_fd, slave_fd = pty.openpty()
 
@@ -713,6 +895,7 @@ class BackupRunner:
 
             output_buf = ""
             password_sent = False
+            last_progress: tuple[float | None, str | None] = (None, None)
 
             while True:
                 if cancel_event.is_set():
@@ -738,6 +921,14 @@ class BackupRunner:
                         if not password_sent and _PASSCODE_PROMPT_RE.search(output_buf):
                             os.write(master_fd, (password + "\n").encode("utf-8"))
                             password_sent = True
+                        if progress_callback:
+                            pct, detail = parse_export_progress(text)
+                            if (pct is not None or detail is not None) and (
+                                pct,
+                                detail,
+                            ) != last_progress:
+                                last_progress = (pct, detail)
+                                progress_callback(pct, detail)
 
                 rc = proc.poll()
                 if rc is not None:
@@ -774,11 +965,14 @@ class BackupRunner:
         targets: list[Path],
         hard_deadline: float,
         cancel_event: threading.Event,
+        progress_callback: Callable[[float | None, str | None], None] | None = None,
     ) -> None:
         repo_dir = device_root / "restic-repo"
         repo_dir.mkdir(parents=True, exist_ok=True)
         base = ["restic", "-r", str(repo_dir), "--password-file", str(restic_pass_file)]
 
+        if progress_callback:
+            progress_callback(None, "Checking restic repository…")
         snap_rc, _snap_out = self._run_simple_command(
             [*base, "snapshots"],
             stage="restic",
@@ -787,6 +981,8 @@ class BackupRunner:
             check=False,
         )
         if snap_rc != 0:
+            if progress_callback:
+                progress_callback(None, "Initializing restic repository…")
             self._run_simple_command(
                 [*base, "init"],
                 stage="restic",
@@ -801,15 +997,45 @@ class BackupRunner:
                 "restic_failed", "No backup paths exist to archive with restic", stage="restic"
             )
 
+        line_buf = ""
+        last_progress: tuple[float | None, str | None] = (None, None)
+
+        def _handle_restic_output(text: str) -> None:
+            nonlocal line_buf, last_progress
+            line_buf += text
+            while "\n" in line_buf:
+                line, line_buf = line_buf.split("\n", 1)
+                pct, detail = parse_restic_progress(line)
+                if (
+                    progress_callback
+                    and (pct is not None or detail is not None)
+                    and (pct, detail) != last_progress
+                ):
+                    last_progress = (pct, detail)
+                    progress_callback(pct, detail)
+
+        restic_env = {**os.environ, "RESTIC_PROGRESS_FPS": "1"}
         self._run_simple_command(
-            [*base, "backup", *[str(p) for p in targets]],
+            [*base, "backup", "--json", *[str(p) for p in targets]],
             stage="restic",
             hard_deadline=hard_deadline,
             cancel_event=cancel_event,
             check=True,
             error_code="restic_failed",
+            env=restic_env,
+            on_output=_handle_restic_output,
         )
+        if line_buf.strip():
+            pct, detail = parse_restic_progress(line_buf)
+            if (
+                progress_callback
+                and (pct is not None or detail is not None)
+                and (pct, detail) != last_progress
+            ):
+                progress_callback(pct, detail)
 
+        if progress_callback:
+            progress_callback(None, "Pruning old restic snapshots…")
         self._run_simple_command(
             [
                 *base,
@@ -839,14 +1065,18 @@ class BackupRunner:
         cancel_event: threading.Event,
         check: bool = True,
         error_code: str = "restic_failed",
+        env: dict[str, str] | None = None,
+        on_output: Callable[[str], None] | None = None,
     ) -> tuple[int, str]:
+        popen_kwargs: dict[str, object] = {
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.STDOUT,
+            "start_new_session": True,
+        }
+        if env is not None:
+            popen_kwargs["env"] = env
         try:
-            proc = subprocess.Popen(
-                cmd,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                start_new_session=True,
-            )
+            proc = subprocess.Popen(cmd, **popen_kwargs)  # type: ignore[arg-type]
         except FileNotFoundError as exc:
             raise BackupJobError(error_code, f"Executable not found: {exc}", stage=stage) from exc
 
@@ -873,7 +1103,10 @@ class BackupRunner:
                     except BlockingIOError:
                         chunk = b""
                     if chunk:
-                        output_chunks.append(chunk.decode("utf-8", errors="replace"))
+                        text = chunk.decode("utf-8", errors="replace")
+                        output_chunks.append(text)
+                        if on_output:
+                            on_output(text)
 
                 rc = proc.poll()
                 if rc is not None:
@@ -881,7 +1114,10 @@ class BackupRunner:
                         try:
                             rem = proc.stdout.read()
                             if rem:
-                                output_chunks.append(rem.decode("utf-8", errors="replace"))
+                                rem_text = rem.decode("utf-8", errors="replace")
+                                output_chunks.append(rem_text)
+                                if on_output:
+                                    on_output(rem_text)
                         except (OSError, BlockingIOError):
                             pass
                     out = "".join(output_chunks)

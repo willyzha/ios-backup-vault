@@ -206,6 +206,65 @@ _INDEX_HTML = r"""<!doctype html>
     .usb-chip:hover { background: rgba(56, 189, 248, 0.24); }
     .hidden { display: none !important; }
     .hint { font-size: 0.82rem; color: var(--muted); margin: 0.25rem 0 0.75rem; }
+    .job-progress { margin-top: 0.65rem; }
+    .stage-steps {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.4rem;
+      margin-top: 0.6rem;
+    }
+    .stage-step {
+      font-size: 0.75rem;
+      font-weight: 600;
+      padding: 0.16rem 0.55rem;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      color: var(--muted);
+      background: rgba(148, 163, 184, 0.08);
+    }
+    .stage-step.done {
+      color: #86efac;
+      border-color: rgba(34, 197, 94, 0.35);
+      background: rgba(34, 197, 94, 0.12);
+    }
+    .stage-step.active {
+      color: #7dd3fc;
+      border-color: rgba(56, 189, 248, 0.5);
+      background: rgba(56, 189, 248, 0.16);
+    }
+    .progress-meta {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 0.75rem;
+      font-size: 0.84rem;
+      color: var(--text);
+      margin: 0.6rem 0 0.35rem;
+    }
+    .progress-track {
+      width: 100%;
+      height: 10px;
+      border-radius: 999px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      overflow: hidden;
+      position: relative;
+    }
+    .progress-fill {
+      height: 100%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, #0ea5e9, #38bdf8, #7dd3fc);
+      transition: width 0.35s ease;
+    }
+    .progress-fill.indeterminate {
+      width: 35%;
+      position: absolute;
+      animation: progress-indeterminate 1.4s ease-in-out infinite;
+    }
+    @keyframes progress-indeterminate {
+      0% { left: -35%; }
+      100% { left: 100%; }
+    }
   </style>
 </head>
 <body>
@@ -339,6 +398,9 @@ _INDEX_HTML = r"""<!doctype html>
       let token = sessionStorage.getItem(TOKEN_KEY) || "";
       let authRequired = true;
       let pollTimer = null;
+      let lastDevicesData = null;
+      let lastBusy = null;
+      let devicesInFlight = false;
 
       const $ = (id) => document.getElementById(id);
 
@@ -359,6 +421,16 @@ _INDEX_HTML = r"""<!doctype html>
         let v = n;
         while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
         return v.toFixed(i === 0 ? 0 : 1) + " " + units[i];
+      }
+
+      function fmtDuration(sec) {
+        const s = Math.max(0, Math.floor(sec || 0));
+        const h = Math.floor(s / 3600);
+        const m = Math.floor((s % 3600) / 60);
+        const rem = s % 60;
+        if (h > 0) return h + "h " + String(m).padStart(2, "0") + "m " + String(rem).padStart(2, "0") + "s";
+        if (m > 0) return m + "m " + String(rem).padStart(2, "0") + "s";
+        return rem + "s";
       }
 
       async function api(method, path, body) {
@@ -389,6 +461,8 @@ _INDEX_HTML = r"""<!doctype html>
       function lockUI(msg) {
         authRequired = true;
         token = "";
+        lastDevicesData = null;
+        lastBusy = null;
         sessionStorage.removeItem(TOKEN_KEY);
         if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
         $("app").classList.add("hidden");
@@ -427,11 +501,50 @@ _INDEX_HTML = r"""<!doctype html>
         if (st.busy && st.current_job) {
           cancelBtn.classList.remove("hidden");
           const j = st.current_job;
+          const elapsed = (typeof j.duration_seconds === "number" && j.duration_seconds > 0)
+            ? j.duration_seconds
+            : Math.max(0, Math.floor((Date.now() - Date.parse(j.started_at || "")) / 1000) || 0);
+          const stageOrder = j.stage === "tunnel"
+            ? ["tunnel", "backup", "export", "restic", "cleanup"]
+            : ["backup", "export", "restic", "cleanup"];
+          const stageLabels = {
+            tunnel: "Tunnel",
+            backup: "iOS Backup",
+            export: "iMessage Export",
+            restic: "Restic",
+            cleanup: "Cleanup",
+          };
+          const activeIdx = stageOrder.indexOf(j.stage);
+          const stepsHtml = stageOrder.map((key, idx) => {
+            let cls = "stage-step";
+            if (activeIdx >= 0 && idx < activeIdx) cls += " done";
+            else if (idx === activeIdx) cls += " active";
+            return '<span class="' + cls + '">' + escapeHtml(stageLabels[key] || key) + '</span>';
+          }).join("");
+          const hasPct = typeof j.progress_percent === "number" && !Number.isNaN(j.progress_percent);
+          const pct = hasPct ? Math.max(0, Math.min(100, j.progress_percent)) : null;
+          const pctLabel = hasPct ? pct.toFixed(pct % 1 === 0 ? 0 : 1) + "%" : "Working…";
+          const detailText = j.progress_detail || ("Stage: " + (j.stage || "running"));
+          const fillHtml = hasPct
+            ? '<div class="progress-fill" style="width:' + pct + '%"></div>'
+            : '<div class="progress-fill indeterminate"></div>';
           box.innerHTML =
-            '<span class="pill info">Running</span> ' +
-            '<strong>' + escapeHtml(j.device) + '</strong> — stage: <code>' +
-            escapeHtml(j.stage || "running") + '</code> (started ' +
-            escapeHtml(j.started_at || "") + ')';
+            '<div><span class="pill info">Running</span> ' +
+            '<strong>' + escapeHtml(j.device) + '</strong> — elapsed <code>' +
+            escapeHtml(fmtDuration(elapsed)) + '</code></div>' +
+            '<div class="job-progress">' +
+            '<div class="stage-steps">' + stepsHtml + '</div>' +
+            '<div class="progress-meta"><span>' + escapeHtml(detailText) + '</span>' +
+            '<span class="mono">' + escapeHtml(pctLabel) + '</span></div>' +
+            '<div class="progress-track">' + fillHtml + '</div>' +
+            '<div class="hint" style="margin:0.35rem 0 0;">Started ' +
+            escapeHtml(j.started_at || "") + '</div></div>';
+        } else if (st.busy) {
+          cancelBtn.classList.add("hidden");
+          box.innerHTML =
+            '<div><span class="pill info">Busy</span> Onboarding action in progress…</div>' +
+            '<div class="job-progress"><div class="progress-track">' +
+            '<div class="progress-fill indeterminate"></div></div></div>';
         } else {
           cancelBtn.classList.add("hidden");
           if (st.last_job) {
@@ -578,15 +691,41 @@ _INDEX_HTML = r"""<!doctype html>
         }
       }
 
-      async function refreshAll() {
+      async function refreshDevices() {
+        if ((authRequired && !token) || devicesInFlight) return;
+        devicesInFlight = true;
+        try {
+          const devs = await api("GET", "/api/devices");
+          lastDevicesData = devs;
+          renderDevices(devs, Boolean(lastBusy));
+        } catch (_) {
+        } finally {
+          devicesInFlight = false;
+        }
+      }
+
+      async function pollStatus() {
         if (authRequired && !token) return;
         try {
-          const [st, devs] = await Promise.all([api("GET", "/status"), api("GET", "/api/devices")]);
+          const st = await api("GET", "/status");
+          const wasBusy = lastBusy;
+          lastBusy = Boolean(st.busy);
           renderStatus(st);
-          renderDevices(devs, Boolean(st.busy));
+          if (lastDevicesData && wasBusy !== lastBusy) {
+            renderDevices(lastDevicesData, lastBusy);
+          }
+          if (wasBusy === true && !lastBusy) {
+            refreshDevices();
+          }
           if (pollTimer) clearTimeout(pollTimer);
-          pollTimer = setTimeout(refreshAll, st.busy ? 3000 : 10000);
+          pollTimer = setTimeout(pollStatus, lastBusy ? 2000 : 10000);
         } catch (_) {}
+      }
+
+      async function refreshAll() {
+        if (authRequired && !token) return;
+        refreshDevices();
+        await pollStatus();
       }
 
       $("auth-form").addEventListener("submit", async (ev) => {
