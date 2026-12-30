@@ -127,6 +127,7 @@ Only disable **Messages in iCloud** on an iPhone/iPad **after** verifying that l
 - `iphone-backup enable-encryption --name <device>`
 - `iphone-backup usb-backup --name <device>`
 - `iphone-backup export-only --name <device> [--output-dir <dir>] [--with-restic]` (prompts interactively for the iOS backup password)
+- `iphone-backup change-restic-password [--prompt-current]` (safely rotates the restic password across all repos and updates `0600 /config/secrets/restic.pass`)
 
 ### Local Web UI (`http://<unraid-ip>:9872/`)
 Open `http://192.168.1.10:9872/` in a browser (5 tabs: **Dashboard**, **Messages**, **Restore**, **Pair & Setup**, **Settings**). By default the container runs with `BYPASS_LOCAL_AUTH=true`, so requests from private LAN/loopback subnets (e.g. `192.168.1.0/24`) open the Web UI directly with no worker token prompt. Set `BYPASS_LOCAL_AUTH=false` to require `WORKER_AUTH_TOKEN` on every Web UI and API request. From the UI you can:
@@ -134,7 +135,7 @@ Open `http://192.168.1.10:9872/` in a browser (5 tabs: **Dashboard**, **Messages
 - Unlock `latest` or sparse Restic snapshots ephemerally in **Messages** (30-min idle auto-lock, contact resolution, search, HEIC→JPEG inline photos, video/audio playback, on-demand **Export HTML (.zip)**).
 - Stage full Restic snapshots for Finder / Apple Devices over SMB or run a guided USB restore (**Full** or iMazing-style selective **Messages / Contacts / Call History**) in **Restore**.
 - Scan USB-connected iPhones/iPads, pair + enable Wi-Fi RemotePairing, and enable encryption in **Pair & Setup**.
-- Edit static LAN IPs, remove devices from the registry (keeping backup files on disk), configure `/config/secrets/restic.pass`, and copy `kir-pi` / `dhcp.nix` snippets in **Settings**.
+- Edit static LAN IPs, remove devices from the registry (keeping backup files on disk), configure or rotate `/config/secrets/restic.pass` (re-keying all existing repos safely via **Change Password**), and copy `kir-pi` / `dhcp.nix` snippets in **Settings**.
 
 ### HTTP API (`0.0.0.0:9872`)
 - `GET /` (unauthenticated static UI shell; zero secrets embedded)
@@ -143,6 +144,7 @@ Open `http://192.168.1.10:9872/` in a browser (5 tabs: **Dashboard**, **Messages
 - `GET /api/devices` (Bearer) -> non-secret device readiness (`encryption_enabled`) & backup size summary
 - `GET /api/usb-devices` (Bearer) -> attached USB/usbmux iOS devices
 - `POST /api/restic-password` (Bearer, `{"password": "...", "overwrite": false}`) -> saves `0600` restic password
+- `POST /api/restic-password/rotate` (Bearer, `{"new_password": "...", "current_password": null}`) -> safely rotates key across all initialized repos and updates `0600` `restic.pass`
 - `POST /api/pair` (Bearer, `{"name": "...", "ip": "...", "udid": "..."}`) -> USB pair + Wi-Fi enable + hot-reload
 - `POST /api/enable-encryption` (Bearer, `{"name": "...", "password": "..."}`) -> enables encryption over USB without storing password
 - `POST /api/devices/update-ip` (Bearer, `{"name": "...", "ip": "..."}`) -> updates device LAN IP

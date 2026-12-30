@@ -2651,3 +2651,249 @@ def test_restore_module_snapshots_staged_and_selective_clone(
     assert (latest_udid / "31" / "31bb7ba8914766d4ba40d6dfb6113c8b614be442").is_file()
     assert not (clone_root / dev.udid / "31" / "31bb7ba8914766d4ba40d6dfb6113c8b614be442").exists()
     assert (clone_root / dev.udid / "3d" / "3d0d7e5fb2ce288813306e4d4636395e047a3d28").is_file()
+
+
+# ---------------------------------------------------------------------------
+# 7. Restic password rotation tests
+# ---------------------------------------------------------------------------
+
+
+def _seed_restic_repo(cfg: config.WorkerConfig, device_name: str) -> Path:
+    repo_dir = cfg.device_backup_root(device_name) / "restic-repo"
+    (repo_dir / "keys").mkdir(parents=True, exist_ok=True)
+    (repo_dir / "config").write_text("restic-repo-config", encoding="utf-8")
+    return repo_dir
+
+
+def test_rotate_restic_password_rekeys_all_repos_and_updates_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from iphone_backup_worker import onboarding
+
+    cfg = _make_config(tmp_path)
+    config.write_secret_file(cfg.restic_password_file, "old-restic-pw")
+    repo_a = _seed_restic_repo(cfg, "alpha-iphone")
+    repo_b = _seed_restic_repo(cfg, "beta-ipad")
+
+    calls: list[tuple[Path, str, list[str]]] = []
+    chown_calls: list[Path] = []
+
+    def fake_key_cmd(
+        repo_dir: Path,
+        pass_file: Path,
+        args: list[str],
+        timeout: int = 60,
+    ) -> subprocess.CompletedProcess[str]:
+        _ = timeout
+        pw = pass_file.read_text(encoding="utf-8").rstrip("\r\n")
+        assert "old-restic-pw" not in " ".join(args)
+        assert "new-restic-pw" not in " ".join(args)
+        calls.append((repo_dir, pw, args))
+        dev_tag = repo_dir.parent.name
+        if args == ["list", "--json"]:
+            if pw == "old-restic-pw":
+                return subprocess.CompletedProcess(
+                    [], 0, stdout=json.dumps([{"id": f"old-{dev_tag}", "current": True}]), stderr=""
+                )
+            return subprocess.CompletedProcess(
+                [], 0, stdout=json.dumps([{"id": f"new-{dev_tag}", "current": True}]), stderr=""
+            )
+        if args[:2] == ["add", "--new-password-file"]:
+            assert Path(args[2]).read_text(encoding="utf-8").rstrip("\r\n") == "new-restic-pw"
+            return subprocess.CompletedProcess([], 0, stdout="", stderr="")
+        if args[0] == "remove":
+            return subprocess.CompletedProcess([], 0, stdout="", stderr="")
+        raise AssertionError(f"Unexpected restic key args: {args}")
+
+    monkeypatch.setattr(onboarding, "_run_restic_key_cmd", fake_key_cmd)
+    monkeypatch.setattr(onboarding, "chown_recursive", lambda p, _u, _g: chown_calls.append(p))
+
+    res = onboarding.rotate_restic_password(cfg, new_password="new-restic-pw")
+    assert res == {
+        "status": "rotated",
+        "rotated_repos": ["alpha-iphone", "beta-ipad"],
+        "warnings": [],
+    }
+    assert cfg.restic_password_file.read_text(encoding="utf-8").rstrip("\r\n") == "new-restic-pw"
+    assert stat.S_IMODE(cfg.restic_password_file.stat().st_mode) == 0o600
+    assert sorted(chown_calls) == sorted([repo_a / "keys", repo_b / "keys"])
+
+    # Verify ordering: pre-flight list both, add+verify both, then remove old keys.
+    ops = [(r.parent.name, pw, a[0]) for r, pw, a in calls]
+    assert ops[:2] == [
+        ("alpha-iphone", "old-restic-pw", "list"),
+        ("beta-ipad", "old-restic-pw", "list"),
+    ]
+    assert ops[2:6] == [
+        ("alpha-iphone", "old-restic-pw", "add"),
+        ("alpha-iphone", "new-restic-pw", "list"),
+        ("beta-ipad", "old-restic-pw", "add"),
+        ("beta-ipad", "new-restic-pw", "list"),
+    ]
+    assert ops[6:] == [
+        ("alpha-iphone", "new-restic-pw", "remove"),
+        ("beta-ipad", "new-restic-pw", "remove"),
+    ]
+
+
+def test_rotate_restic_password_rolls_back_on_partial_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from iphone_backup_worker import onboarding
+
+    cfg = _make_config(tmp_path)
+    config.write_secret_file(cfg.restic_password_file, "old-restic-pw")
+    _seed_restic_repo(cfg, "alpha-iphone")
+    _seed_restic_repo(cfg, "beta-ipad")
+
+    removed_keys: list[tuple[str, str]] = []
+
+    def fake_key_cmd(
+        repo_dir: Path,
+        pass_file: Path,
+        args: list[str],
+        timeout: int = 60,
+    ) -> subprocess.CompletedProcess[str]:
+        _ = timeout
+        pw = pass_file.read_text(encoding="utf-8").rstrip("\r\n")
+        dev_tag = repo_dir.parent.name
+        if args == ["list", "--json"]:
+            key_id = f"old-{dev_tag}" if pw == "old-restic-pw" else f"new-{dev_tag}"
+            return subprocess.CompletedProcess(
+                [], 0, stdout=json.dumps([{"id": key_id, "current": True}]), stderr=""
+            )
+        if args[:2] == ["add", "--new-password-file"]:
+            if dev_tag == "beta-ipad":
+                return subprocess.CompletedProcess([], 1, stdout="", stderr="disk full")
+            return subprocess.CompletedProcess([], 0, stdout="", stderr="")
+        if args[0] == "remove":
+            removed_keys.append((dev_tag, args[1]))
+            return subprocess.CompletedProcess([], 0, stdout="", stderr="")
+        raise AssertionError(f"Unexpected restic key args: {args}")
+
+    monkeypatch.setattr(onboarding, "_run_restic_key_cmd", fake_key_cmd)
+
+    with pytest.raises(onboarding.OnboardingError, match="beta-ipad"):
+        onboarding.rotate_restic_password(cfg, new_password="new-restic-pw")
+
+    # Rolled back the key added to alpha-iphone and left restic.pass untouched.
+    assert removed_keys == [("alpha-iphone", "new-alpha-iphone")]
+    assert cfg.restic_password_file.read_text(encoding="utf-8").rstrip("\r\n") == "old-restic-pw"
+
+
+def test_rotate_restic_password_preflight_failure_touches_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from iphone_backup_worker import onboarding
+
+    cfg = _make_config(tmp_path)
+    config.write_secret_file(cfg.restic_password_file, "wrong-pw")
+    _seed_restic_repo(cfg, "alpha-iphone")
+
+    seen_ops: list[str] = []
+
+    def fake_key_cmd(
+        repo_dir: Path,
+        pass_file: Path,
+        args: list[str],
+        timeout: int = 60,
+    ) -> subprocess.CompletedProcess[str]:
+        _ = (repo_dir, pass_file, timeout)
+        seen_ops.append(args[0])
+        return subprocess.CompletedProcess([], 1, stdout="", stderr="wrong password")
+
+    monkeypatch.setattr(onboarding, "_run_restic_key_cmd", fake_key_cmd)
+
+    with pytest.raises(onboarding.OnboardingError, match="Pre-flight failed.*alpha-iphone"):
+        onboarding.rotate_restic_password(cfg, new_password="new-restic-pw")
+
+    assert seen_ops == ["list"]
+    assert cfg.restic_password_file.read_text(encoding="utf-8").rstrip("\r\n") == "wrong-pw"
+
+
+def test_rotate_restic_password_http_endpoint_and_conflict(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from iphone_backup_worker import onboarding
+
+    cfg = _make_config(tmp_path)
+    config.write_secret_file(cfg.restic_password_file, "old-pw")
+    monkeypatch.setattr(
+        onboarding,
+        "rotate_restic_password",
+        lambda _cfg, new_password, current_password=None: {
+            "status": "rotated",
+            "rotated_repos": ["willy-iphone"],
+            "warnings": [],
+        },
+    )
+
+    srv = server.create_server(cfg, host="127.0.0.1", port=0)
+    port = srv.server_address[1]
+    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread.start()
+    try:
+        st, _ = _http_req(
+            port,
+            "POST",
+            "/api/restic-password/rotate",
+            token=cfg.worker_auth_token,
+            body=b'{"new_password":"   "}',
+        )
+        assert st == 400
+
+        with config.acquire_job_lock(cfg.job_lock_path):
+            st, _ = _http_req(
+                port,
+                "POST",
+                "/api/restic-password/rotate",
+                token=cfg.worker_auth_token,
+                body=b'{"new_password":"brand-new-pw"}',
+            )
+            assert st == 409
+
+        st, data = _http_req(
+            port,
+            "POST",
+            "/api/restic-password/rotate",
+            token=cfg.worker_auth_token,
+            body=b'{"new_password":"brand-new-pw","current_password":"old-pw"}',
+        )
+        assert st == 200
+        assert data == {
+            "status": "rotated",
+            "rotated_repos": ["willy-iphone"],
+            "warnings": [],
+        }
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        thread.join(timeout=2.0)
+
+
+def test_cli_change_restic_password(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cfg = _make_config(tmp_path)
+    config.write_secret_file(cfg.restic_password_file, "old-pw")
+    monkeypatch.setattr(cli.WorkerConfig, "from_env", classmethod(lambda cls: cfg))
+
+    prompts = iter(["override-old-pw", "brand-new-pw", "brand-new-pw"])
+    monkeypatch.setattr(cli.getpass, "getpass", lambda _p: next(prompts))
+
+    captured: dict[str, object] = {}
+
+    def fake_rotate(
+        _cfg: config.WorkerConfig,
+        new_password: str,
+        current_password: str | None = None,
+    ) -> dict[str, object]:
+        captured["new_password"] = new_password
+        captured["current_password"] = current_password
+        return {"status": "rotated", "rotated_repos": ["willy-iphone"], "warnings": []}
+
+    monkeypatch.setattr(cli.onboarding, "rotate_restic_password", fake_rotate)
+    rc = cli.main(["change-restic-password", "--prompt-current"])
+    assert rc == 0
+    assert captured == {
+        "new_password": "brand-new-pw",
+        "current_password": "override-old-pw",
+    }

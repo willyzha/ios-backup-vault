@@ -415,6 +415,46 @@ def _cmd_export_only(args: argparse.Namespace, config: WorkerConfig) -> int:
     return 1
 
 
+def _cmd_change_restic_password(args: argparse.Namespace, config: WorkerConfig) -> int:
+    try:
+        current_pw: str | None = None
+        if args.prompt_current:
+            entered = getpass.getpass("Enter current restic repository password: ")
+            if not entered:
+                raise ConfigError("Current restic password cannot be empty")
+            current_pw = entered
+        new_pw = _prompt_new_secret("new restic repository password")
+    except (ConfigError, EOFError, KeyboardInterrupt) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+
+    try:
+        with acquire_job_lock(
+            config.job_lock_path,
+            metadata={"holder": "change-restic-password"},
+        ):
+            result = onboarding.rotate_restic_password(
+                config,
+                new_password=new_pw,
+                current_password=current_pw,
+            )
+    except (JobLockError, ConfigError, ValueError, onboarding.OnboardingError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+
+    repos = result.get("rotated_repos") or []
+    if repos:
+        print(
+            f"Rotated restic password across {len(repos)} repo(s): {', '.join(repos)} "
+            f"and updated {config.restic_password_file} (0600)."
+        )
+    else:
+        print(f"Updated {config.restic_password_file} (0600) (no initialized restic repos found).")
+    for warn in result.get("warnings") or []:
+        print(f"WARNING: {warn}", file=sys.stderr)
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="iphone-backup",
@@ -466,6 +506,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="Also snapshot refreshed archive into restic-repo",
     )
 
+    rot_p = subparsers.add_parser(
+        "change-restic-password",
+        help="Safely rotate restic password across all repos and update 0600 restic.pass",
+    )
+    rot_p.add_argument(
+        "--prompt-current",
+        action="store_true",
+        help="Prompt for the current restic password instead of reading restic.pass",
+    )
+
     return parser
 
 
@@ -491,6 +541,8 @@ def main(argv: list[str] | None = None) -> int:
             return _cmd_usb_backup(args, config)
         if args.command == "export-only":
             return _cmd_export_only(args, config)
+        if args.command == "change-restic-password":
+            return _cmd_change_restic_password(args, config)
     except ValueError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1

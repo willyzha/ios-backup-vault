@@ -1368,6 +1368,45 @@ class WorkerRequestHandler(BaseHTTPRequestHandler):
                 {"error": "invalid_request", "message": str(exc)},
             )
 
+    def _handle_rotate_restic_password(self) -> None:
+        try:
+            body = self._read_json_body()
+            new_password = body.get("new_password")
+            if not isinstance(new_password, str) or not new_password.strip():
+                raise InvalidRequestError("Missing or empty 'new_password' field")
+            current_password = body.get("current_password")
+            if current_password is not None and not isinstance(current_password, str):
+                raise InvalidRequestError("'current_password' field must be a string")
+
+            result = self.server.manager.run_onboarding_action(
+                "rotate-restic-password",
+                lambda: onboarding.rotate_restic_password(
+                    self.server.config,
+                    new_password=new_password,
+                    current_password=current_password,
+                ),
+            )
+            self._send_json(HTTPStatus.OK, result)
+        except (InvalidRequestError, ValueError, ConfigError) as exc:
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"error": "invalid_request", "message": str(exc)},
+            )
+        except JobConflictError as exc:
+            self._send_json(
+                HTTPStatus.CONFLICT,
+                {
+                    "error": "job_already_running",
+                    "current_device": exc.current_device,
+                    "job_id": exc.job_id,
+                },
+            )
+        except onboarding.OnboardingError as exc:
+            self._send_json(
+                HTTPStatus.UNPROCESSABLE_ENTITY,
+                {"error": "rotation_failed", "message": str(exc)},
+            )
+
     def _handle_pair(self) -> None:
         try:
             body = self._read_json_body()
@@ -1685,6 +1724,7 @@ class WorkerRequestHandler(BaseHTTPRequestHandler):
             "/backup",
             "/cancel",
             "/api/restic-password",
+            "/api/restic-password/rotate",
             "/api/pair",
             "/api/enable-encryption",
             "/api/devices/update-ip",
@@ -1707,6 +1747,10 @@ class WorkerRequestHandler(BaseHTTPRequestHandler):
 
         if path == "/api/restic-password":
             self._handle_restic_password()
+            return
+
+        if path == "/api/restic-password/rotate":
+            self._handle_rotate_restic_password()
             return
 
         if path == "/api/pair":

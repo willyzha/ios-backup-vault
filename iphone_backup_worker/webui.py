@@ -1191,18 +1191,21 @@ _INDEX_HTML = r"""<!doctype html>
             </div>
             <div class="row">
               <span id="restic-pill" class="pill">Checking…</span>
-              <button id="restic-replace-btn" class="secondary sm hidden" type="button">Replace Passphrase</button>
+              <button id="restic-replace-btn" class="secondary sm hidden" type="button">Change Password</button>
             </div>
           </div>
+          <div id="restic-rotate-info" class="callout info hidden">
+            Changing the Restic passphrase safely adds and verifies a new key on all existing Restic repositories, atomically updates <code>0600 /config/secrets/restic.pass</code>, and removes the old key.
+          </div>
           <div id="restic-caution" class="callout warn hidden">
-            Replacing <code>/config/secrets/restic.pass</code> does <strong>not</strong> re-key existing Restic repositories.
-            Only replace it if correcting a wrong saved passphrase or initializing fresh repositories.
+            Overwrite-only mode updates <code>/config/secrets/restic.pass</code> and does <strong>not</strong> re-key existing Restic repositories.
+            Only use this if correcting a wrong saved passphrase or initializing fresh repositories.
           </div>
           <form id="restic-form">
             <input type="text" name="username" value="restic-repository" autocomplete="username" class="sr-only" tabindex="-1" aria-hidden="true">
             <div class="row" style="align-items:flex-end;">
               <div class="field" style="margin-bottom:0.5rem;">
-                <label for="restic-pw">Restic Passphrase</label>
+                <label for="restic-pw">New Restic Passphrase</label>
                 <div class="pw-wrap">
                   <input id="restic-pw" type="password" placeholder="New restic passphrase" autocomplete="new-password" required>
                   <button class="pw-toggle" type="button" data-toggle-pw="restic-pw">Show</button>
@@ -1218,6 +1221,22 @@ _INDEX_HTML = r"""<!doctype html>
               <button id="restic-submit" type="submit" style="margin-bottom:0.5rem;">Save Restic Password</button>
             </div>
             <div id="restic-pw-match" class="hidden" style="margin-top:0.2rem;"></div>
+            <details id="restic-advanced" class="hidden" style="margin-top:0.65rem;">
+              <summary style="cursor:pointer;font-size:0.84rem;font-weight:600;color:var(--muted);">Advanced recovery options</summary>
+              <div style="margin-top:0.55rem;">
+                <div class="field" style="max-width:420px;margin-bottom:0.5rem;">
+                  <label for="restic-current-pw">Current Restic Passphrase (optional — leave blank to use saved <code>restic.pass</code>)</label>
+                  <div class="pw-wrap">
+                    <input id="restic-current-pw" type="password" placeholder="Only needed if saved restic.pass is out of sync" autocomplete="current-password">
+                    <button class="pw-toggle" type="button" data-toggle-pw="restic-current-pw">Show</button>
+                  </div>
+                </div>
+                <label class="checkbox-row" style="margin-bottom:0;">
+                  <input id="restic-overwrite-only" type="checkbox">
+                  <span>Overwrite <code>/config/secrets/restic.pass</code> only (do NOT re-key existing repos)</span>
+                </label>
+              </div>
+            </details>
           </form>
         </section>
 
@@ -2160,21 +2179,29 @@ _INDEX_HTML = r"""<!doctype html>
         const rp = $("restic-pill");
         const form = $("restic-form");
         const replaceBtn = $("restic-replace-btn");
+        const rotateInfo = $("restic-rotate-info");
         const caution = $("restic-caution");
+        const adv = $("restic-advanced");
+        const overwriteOnly = Boolean($("restic-overwrite-only").checked);
         if (configured) {
           rp.textContent = "Configured";
           rp.className = "pill ok";
           replaceBtn.classList.remove("hidden");
-          replaceBtn.textContent = replaceResticOpen ? "Cancel Replace" : "Replace Passphrase";
+          replaceBtn.textContent = replaceResticOpen ? "Cancel" : "Change Password";
           form.classList.toggle("hidden", !replaceResticOpen);
-          caution.classList.toggle("hidden", !replaceResticOpen);
-          $("restic-submit").textContent = "Replace Restic Password";
+          adv.classList.toggle("hidden", !replaceResticOpen);
+          rotateInfo.classList.toggle("hidden", !replaceResticOpen || overwriteOnly);
+          caution.classList.toggle("hidden", !replaceResticOpen || !overwriteOnly);
+          $("restic-submit").textContent = overwriteOnly ? "Overwrite File Only" : "Change Restic Password";
         } else {
           rp.textContent = "Not Set";
           rp.className = "pill warn";
           replaceBtn.classList.add("hidden");
           replaceResticOpen = false;
+          $("restic-overwrite-only").checked = false;
           form.classList.remove("hidden");
+          adv.classList.add("hidden");
+          rotateInfo.classList.add("hidden");
           caution.classList.add("hidden");
           $("restic-submit").textContent = "Save Restic Password";
         }
@@ -2806,8 +2833,15 @@ _INDEX_HTML = r"""<!doctype html>
 
       $("restic-replace-btn").addEventListener("click", () => {
         replaceResticOpen = !replaceResticOpen;
+        if (!replaceResticOpen) {
+          $("restic-overwrite-only").checked = false;
+          $("restic-current-pw").value = "";
+        }
         renderResticCard(Boolean(lastDevicesData && lastDevicesData.restic_password_configured));
         if (replaceResticOpen) $("restic-pw").focus();
+      });
+      $("restic-overwrite-only").addEventListener("change", () => {
+        renderResticCard(Boolean(lastDevicesData && lastDevicesData.restic_password_configured));
       });
       $("restic-pw").addEventListener("input", () => updatePasswordMatchHint("restic-pw", "restic-pw-confirm", "restic-pw-match"));
       $("restic-pw-confirm").addEventListener("input", () => updatePasswordMatchHint("restic-pw", "restic-pw-confirm", "restic-pw-match"));
@@ -2817,16 +2851,41 @@ _INDEX_HTML = r"""<!doctype html>
         const pw = $("restic-pw").value;
         const cf = $("restic-pw-confirm").value;
         if (pw !== cf) { showToast("Restic passwords do not match.", "err"); return; }
-        const overwrite = Boolean(lastDevicesData && lastDevicesData.restic_password_configured);
+        const configured = Boolean(lastDevicesData && lastDevicesData.restic_password_configured);
+        const overwriteOnly = Boolean($("restic-overwrite-only").checked);
+        const submitBtn = $("restic-submit");
+        submitBtn.disabled = true;
         try {
-          await api("POST", "/api/restic-password", { password: pw, overwrite });
+          if (!configured || overwriteOnly) {
+            await api("POST", "/api/restic-password", { password: pw, overwrite: configured });
+            showToast(configured ? "Overwrote /config/secrets/restic.pass (0600) without re-keying repos." : "Saved /config/secrets/restic.pass (0600).", "ok");
+          } else {
+            const cur = $("restic-current-pw").value;
+            const res = await api("POST", "/api/restic-password/rotate", {
+              new_password: pw,
+              current_password: cur || null,
+            });
+            const repos = Array.isArray(res.rotated_repos) ? res.rotated_repos : [];
+            const msg = repos.length
+              ? ("Rotated Restic password across " + repos.length + " repo(s) and updated restic.pass (0600).")
+              : "Updated /config/secrets/restic.pass (0600) (no initialized repos found).";
+            showToast(msg, "ok");
+            if (Array.isArray(res.warnings)) {
+              for (const w of res.warnings) showToast(w, "err");
+            }
+          }
           $("restic-pw").value = "";
           $("restic-pw-confirm").value = "";
+          $("restic-current-pw").value = "";
+          $("restic-overwrite-only").checked = false;
           updatePasswordMatchHint("restic-pw", "restic-pw-confirm", "restic-pw-match");
           replaceResticOpen = false;
-          showToast(overwrite ? "Replaced /config/secrets/restic.pass (0600)." : "Saved /config/secrets/restic.pass (0600).", "ok");
           await refreshDevices();
-        } catch (e) { showToast(e.message, "err"); }
+        } catch (e) {
+          showToast(e.message, "err");
+        } finally {
+          submitBtn.disabled = false;
+        }
       });
 
       $("scan-usb-btn").addEventListener("click", () => scanUsbDevices(false));

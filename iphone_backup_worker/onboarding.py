@@ -7,8 +7,11 @@ import contextlib
 import inspect
 import json
 import logging
+import os
 import plistlib
+import shutil
 import subprocess
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -19,11 +22,12 @@ from iphone_backup_worker.config import (
     DeviceConfig,
     WorkerConfig,
     load_devices_json,
+    read_restic_password_file,
     save_devices_json,
     validate_device_name,
     write_secret_file,
 )
-from iphone_backup_worker.runner import compute_dir_size, has_existing_backup
+from iphone_backup_worker.runner import chown_recursive, compute_dir_size, has_existing_backup
 
 logger = logging.getLogger(__name__)
 
@@ -587,6 +591,200 @@ def save_restic_password(config: WorkerConfig, password: str, overwrite: bool = 
             "Restic password is already configured. Set overwrite=true to replace it."
         )
     write_secret_file(config.restic_password_file, password)
+
+
+def discover_restic_repos(config: WorkerConfig) -> list[tuple[str, Path]]:
+    """Return sorted unique (device_name, repo_dir) pairs for initialized restic repos."""
+    repos: dict[str, Path] = {}
+    if config.backup_root.is_dir():
+        for child in sorted(config.backup_root.iterdir()):
+            if not child.is_dir():
+                continue
+            repo_dir = child / "restic-repo"
+            if (repo_dir / "config").is_file():
+                repos[child.name] = repo_dir
+    for name in sorted(config.devices):
+        if name in repos:
+            continue
+        repo_dir = config.device_backup_root(name) / "restic-repo"
+        if (repo_dir / "config").is_file():
+            repos[name] = repo_dir
+    return sorted(repos.items(), key=lambda item: item[0])
+
+
+def _run_restic_key_cmd(
+    repo_dir: Path,
+    pass_file: Path,
+    args: list[str],
+    timeout: int = 60,
+) -> subprocess.CompletedProcess[str]:
+    cmd = ["restic", "-r", str(repo_dir), "--password-file", str(pass_file), "key", *args]
+    return subprocess.run(
+        cmd,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        check=False,
+    )
+
+
+def _parse_current_key_id(stdout: str, device_name: str) -> str:
+    raw = (stdout or "").strip()
+    if not raw:
+        raise OnboardingError(f"Empty restic key list output for '{device_name}'.")
+    try:
+        entries = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise OnboardingError(f"Malformed restic key list JSON for '{device_name}': {exc}") from exc
+    if not isinstance(entries, list):
+        raise OnboardingError(f"Unexpected restic key list format for '{device_name}'.")
+    for entry in entries:
+        if isinstance(entry, dict) and entry.get("current") is True:
+            key_id = entry.get("id")
+            if isinstance(key_id, str) and key_id.strip():
+                return key_id.strip()
+    raise OnboardingError(f"Could not determine current restic key ID for '{device_name}'.")
+
+
+def rotate_restic_password(
+    config: WorkerConfig,
+    new_password: str,
+    current_password: str | None = None,
+) -> dict[str, Any]:
+    """Safely rotate the restic password across all repos and /config/secrets/restic.pass.
+
+    Uses a 2-phase flow: pre-flight check all repos with old password, add & verify the new
+    key on every repo (rolling back added keys on any failure), atomically swap restic.pass,
+    then best-effort remove old keys and restore PUID/PGID ownership on ``keys/``.
+    """
+    if not isinstance(new_password, str) or not new_password.strip():
+        raise ValueError("New Restic password cannot be empty")
+    new_clean = new_password.rstrip("\r\n")
+
+    if isinstance(current_password, str) and current_password.rstrip("\r\n"):
+        old_clean = current_password.rstrip("\r\n")
+    else:
+        old_path = read_restic_password_file(config)
+        old_clean = old_path.read_text(encoding="utf-8").rstrip("\r\n")
+
+    if new_clean == old_clean:
+        raise ValueError("New Restic password must be different from the current password.")
+
+    repos = discover_restic_repos(config)
+    if not repos:
+        write_secret_file(config.restic_password_file, new_clean)
+        return {"status": "rotated", "rotated_repos": [], "warnings": []}
+
+    tmp_dir = Path(tempfile.mkdtemp(prefix="swm-restic-rot-"))
+    warnings: list[str] = []
+    try:
+        os.chmod(tmp_dir, 0o700)
+        old_file = tmp_dir / "old.pass"
+        new_file = tmp_dir / "new.pass"
+        write_secret_file(old_file, old_clean)
+        write_secret_file(new_file, new_clean)
+
+        # Pre-flight: verify old password unlocks every repo before making any mutation.
+        repo_plans: list[tuple[str, Path, str]] = []
+        for dev_name, repo_dir in repos:
+            try:
+                proc = _run_restic_key_cmd(repo_dir, old_file, ["list", "--json"])
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                raise OnboardingError(
+                    f"Pre-flight failed for '{dev_name}' restic repo: {exc}"
+                ) from exc
+            if proc.returncode != 0:
+                detail = (proc.stderr or proc.stdout).strip()
+                tail = detail.splitlines()[-1] if detail else f"rc={proc.returncode}"
+                raise OnboardingError(
+                    f"Pre-flight failed: could not unlock '{dev_name}' restic repo "
+                    f"with current password ({tail}). No changes were made."
+                )
+            old_key_id = _parse_current_key_id(proc.stdout, dev_name)
+            repo_plans.append((dev_name, repo_dir, old_key_id))
+
+        # Phase 1: add and verify new key on every repo; roll back on any failure.
+        added: list[tuple[str, Path, str]] = []
+        try:
+            for dev_name, repo_dir, _old_key_id in repo_plans:
+                try:
+                    add_proc = _run_restic_key_cmd(
+                        repo_dir,
+                        old_file,
+                        ["add", "--new-password-file", str(new_file)],
+                    )
+                except (OSError, subprocess.TimeoutExpired) as exc:
+                    raise OnboardingError(
+                        f"Failed adding new restic key to '{dev_name}': {exc}"
+                    ) from exc
+                if add_proc.returncode != 0:
+                    detail = (add_proc.stderr or add_proc.stdout).strip()
+                    tail = detail.splitlines()[-1] if detail else f"rc={add_proc.returncode}"
+                    raise OnboardingError(f"Failed adding new restic key to '{dev_name}' ({tail}).")
+
+                try:
+                    ver_proc = _run_restic_key_cmd(repo_dir, new_file, ["list", "--json"])
+                except (OSError, subprocess.TimeoutExpired) as exc:
+                    raise OnboardingError(
+                        f"Failed verifying new restic key on '{dev_name}': {exc}"
+                    ) from exc
+                if ver_proc.returncode != 0:
+                    detail = (ver_proc.stderr or ver_proc.stdout).strip()
+                    tail = detail.splitlines()[-1] if detail else f"rc={ver_proc.returncode}"
+                    raise OnboardingError(
+                        f"Failed verifying new restic key on '{dev_name}' ({tail})."
+                    )
+                new_key_id = _parse_current_key_id(ver_proc.stdout, dev_name)
+                added.append((dev_name, repo_dir, new_key_id))
+        except Exception:
+            for r_name, r_dir, r_new_id in reversed(added):
+                try:
+                    rb = _run_restic_key_cmd(r_dir, old_file, ["remove", r_new_id])
+                    if rb.returncode != 0:
+                        logger.warning(
+                            "Rollback failed removing key %s from '%s': %s",
+                            r_new_id,
+                            r_name,
+                            (rb.stderr or rb.stdout).strip()[:200],
+                        )
+                except (OSError, subprocess.TimeoutExpired) as exc:
+                    logger.warning(
+                        "Rollback error removing key %s from '%s': %s", r_new_id, r_name, exc
+                    )
+            raise
+
+        # Phase 2: atomically swap /config/secrets/restic.pass.
+        write_secret_file(config.restic_password_file, new_clean)
+
+        # Phase 3: remove old keys (best-effort) and restore SMB ownership on keys/.
+        for dev_name, repo_dir, old_key_id in repo_plans:
+            try:
+                rm_proc = _run_restic_key_cmd(
+                    repo_dir,
+                    config.restic_password_file,
+                    ["remove", old_key_id],
+                )
+                if rm_proc.returncode != 0:
+                    detail = (rm_proc.stderr or rm_proc.stdout).strip()
+                    tail = detail.splitlines()[-1] if detail else f"rc={rm_proc.returncode}"
+                    warnings.append(
+                        f"New password is active, but could not remove old key "
+                        f"{old_key_id[:8]} from '{dev_name}': {tail}"
+                    )
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                warnings.append(
+                    f"New password is active, but error removing old key "
+                    f"{old_key_id[:8]} from '{dev_name}': {exc}"
+                )
+            chown_recursive(repo_dir / "keys", config.puid, config.pgid)
+
+        return {
+            "status": "rotated",
+            "rotated_repos": [name for name, _, _ in repo_plans],
+            "warnings": warnings,
+        }
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
 def configure_device_encryption(
