@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Container version="2">
+  <Name>ios-backup-vault</Name>
+  <Repository>ghcr.io/willyzha/ios-backup-vault:latest</Repository>
+  <Registry>https://ghcr.io/willyzha/ios-backup-vault</Registry>
+  <Network>host</Network>
+  <Shell>bash</Shell>
+  <Privileged>true</Privileged>
+  <Icon>https://raw.githubusercontent.com/willyzha/ios-backup-vault/main/assets/icon.png</Icon>
+  <Support>https://github.com/willyzha/ios-backup-vault/issues</Support>
+  <Project>https://github.com/willyzha/ios-backup-vault</Project>
+  <ReadMe>https://github.com/willyzha/ios-backup-vault/blob/main/README.md</ReadMe>
+  <Overview>
+    iOS Backup Vault — zero-stored-password encrypted iPhone/iPad backups, ephemeral Messages viewer with on-the-fly HEIC→JPEG transcoding, deduplicated Restic snapshot time-travel, guided USB restore, optional built-in automated scheduler with battery/charging guard, and webhook notifications. Runs job-scoped Wi-Fi RemotePairing backups via pymobiledevice3 and coordinates sleep inhibition with unraid-sleep-wake-manager.
+  </Overview>
+  <Category>Backup: Tools:</Category>
+  <WebUI>http://[IP]:9872/</WebUI>
+  <ExtraParams></ExtraParams>
+
+  <Config Name="Worker API Port" Target="WORKER_PORT" Default="9872" Mode="" Description="HTTP API and Web UI listening port (host network mode)." Type="Variable" Display="always" Required="true" Mask="false">9872</Config>
+
+  <Config Name="Appdata Storage (Config)" Target="/config" Default="/mnt/user/appdata/ios-backup-vault" Mode="rw" Description="Persistent storage on Unraid for lockdown records, RemotePairing credentials, devices.json, settings.json, and 0600 encryption secrets. Existing iphone-backup-worker users can point this to their existing appdata path." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/ios-backup-vault</Config>
+
+  <Config Name="Backup Root Directory (Unraid Share)" Target="/mnt/user/backups/iphone" Default="/mnt/user/backups/iphone" Mode="rw" Description="Unraid share path where per-device latest backups, staged restores, and restic repositories are stored." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/backups/iphone</Config>
+
+  <Config Name="Sleep Wake Manager Inhibit Dir" Target="/var/run/sleep.wake.manager" Default="/var/run/sleep.wake.manager" Mode="rw" Description="Optional host directory used by unraid-sleep-wake-manager to prevent S3 sleep while a backup job is active." Type="Path" Display="always" Required="false" Mask="false">/var/run/sleep.wake.manager</Config>
+
+  <Config Name="USB Bus (Hot-Plug)" Target="/dev/bus/usb" Default="/dev/bus/usb" Mode="rw" Description="Pass host USB bus into the container so plugged-in iPhones/iPads appear live for pairing and USB backups without restarting." Type="Path" Display="always" Required="false" Mask="false">/dev/bus/usb</Config>
+
+  <Config Name="Host udev State (Hot-Plug)" Target="/run/udev" Default="/run/udev" Mode="ro" Description="Read-only host udev runtime state to assist libusb device detection during USB hot-plug." Type="Path" Display="advanced" Required="false" Mask="false">/run/udev</Config>
+
+  <Config Name="Worker Auth Token" Target="WORKER_AUTH_TOKEN" Default="" Mode="" Description="Optional Bearer token required by API/Web UI requests when BYPASS_LOCAL_AUTH is false (or for external coordinator access)." Type="Variable" Display="always" Required="false" Mask="true"></Config>
+
+  <Config Name="Bypass Local LAN Auth" Target="BYPASS_LOCAL_AUTH" Default="true" Mode="" Description="Allow passwordless Web UI and API access from private LAN subnets (e.g. 192.168.1.0/24). Set to false to require WORKER_AUTH_TOKEN on every request." Type="Variable" Display="always" Required="false" Mask="false">true</Config>
+
+  <Config Name="Configured Devices (Optional Override)" Target="DEVICES" Default="" Mode="" Description="Leave blank when pairing devices via the Web UI or 'ios-backup-vault pair' (/config/devices.json). Optional comma-separated name=UDID@IP override." Type="Variable" Display="always" Required="false" Mask="false"></Config>
+
+  <Config Name="PUID" Target="PUID" Default="99" Mode="" Description="Container User ID applied to backup outputs and SMB archives (99 is Unraid 'nobody')." Type="Variable" Display="advanced" Required="true" Mask="false">99</Config>
+
+  <Config Name="PGID" Target="PGID" Default="100" Mode="" Description="Container Group ID applied to backup outputs and SMB archives (100 is Unraid 'users')." Type="Variable" Display="advanced" Required="true" Mask="false">100</Config>
+
+  <Config Name="Timezone" Target="TZ" Default="America/Los_Angeles" Mode="" Description="Container timezone for logs, timestamps, and built-in scheduler evaluation." Type="Variable" Display="advanced" Required="false" Mask="false">America/Los_Angeles</Config>
+</Container>

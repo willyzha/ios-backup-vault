@@ -3,9 +3,9 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [project]
-name = "iphone-backup-worker"
+name = "ios-backup-vault"
 version = "0.1.0"
-description = "Automated encrypted iPhone/iPad backup, iMessage HTML export, and restic archival worker for Unraid"
+description = "Automated encrypted iPhone/iPad backup, zero-stored-password Messages viewer, and restic archival vault"
 readme = "README.md"
 authors = [{ name = "willyzha" }]
 license = { text = "MIT" }
@@ -23,6 +23,7 @@ dev = [
 ]
 
 [project.scripts]
+ios-backup-vault = "iphone_backup_worker.cli:main"
 iphone-backup = "iphone_backup_worker.cli:main"
 
 [tool.pytest.ini_options]
@@ -31,6 +32,9 @@ pythonpath = ["."]
 
 [tool.hatch.build.targets.wheel]
 packages = ["iphone_backup_worker"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"assets" = "iphone_backup_worker/assets"
 
 [tool.ruff]
 line-length = 100

@@ -1,0 +1,21 @@
+services:
+  ios-backup-vault:
+    image: ghcr.io/willyzha/ios-backup-vault:latest
+    container_name: ios-backup-vault
+    network_mode: host
+    privileged: true
+    restart: unless-stopped
+    environment:
+      WORKER_PORT: "9872"
+      BYPASS_LOCAL_AUTH: "true"
+      PUID: "1000"
+      PGID: "1000"
+      TZ: "America/Los_Angeles"
+      # WORKER_AUTH_TOKEN: "change-me-if-exposing-or-disabling-lan-bypass"
+    volumes:
+      - ./config:/config
+      - ./backups:/mnt/user/backups/iphone
+      - /dev/bus/usb:/dev/bus/usb
+      - /run/udev:/run/udev:ro
+      # Optional Unraid sleep-wake-manager integration:
+      # - /var/run/sleep.wake.manager:/var/run/sleep.wake.manager

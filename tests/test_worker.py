@@ -1039,7 +1039,8 @@ def test_webui_index_and_onboarding_auth_required(tmp_path: Path) -> None:
         assert resp.status == 200
         assert "text/html" in (resp.getheader("Content-Type") or "")
         assert resp.getheader("Cache-Control") == "no-store"
-        assert "iPhone Backup Worker" in body
+        assert "iOS Backup Vault" in body
+        assert "iPhone Backup Worker" not in body
         assert "super-secret-api-token" not in body
 
         for method, path, payload in (
@@ -2897,3 +2898,889 @@ def test_cli_change_restic_password(tmp_path: Path, monkeypatch: pytest.MonkeyPa
         "new_password": "brand-new-pw",
         "current_password": "override-old-pw",
     }
+
+
+# ---------------------------------------------------------------------------
+# 8. Branding, Packaging, Assets, Web UI, Settings, Scheduler, Battery & Notifications
+# ---------------------------------------------------------------------------
+
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+def test_branding_packaging_and_templates() -> None:
+    import tomllib
+    import xml.etree.ElementTree as ET
+
+    pyproject_data = tomllib.loads((_REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    project = pyproject_data["project"]
+    assert project["name"] == "ios-backup-vault"
+    assert project["scripts"]["ios-backup-vault"] == "iphone_backup_worker.cli:main"
+    assert project["scripts"]["iphone-backup"] == "iphone_backup_worker.cli:main"
+
+    force_include = pyproject_data["tool"]["hatch"]["build"]["targets"]["wheel"]["force-include"]
+    assert force_include["assets"] == "iphone_backup_worker/assets"
+
+    parser = cli.build_parser()
+    assert parser.prog == "ios-backup-vault"
+    subparsers_actions = [
+        a for a in parser._actions if isinstance(a, cli.argparse._SubParsersAction)
+    ]
+    assert len(subparsers_actions) == 1
+    assert {
+        "serve",
+        "pair",
+        "enable-encryption",
+        "usb-backup",
+        "export-only",
+        "change-restic-password",
+    }.issubset(set(subparsers_actions[0].choices.keys()))
+
+    assert not (_REPO_ROOT / "iphone-backup-worker.xml").exists()
+    xml_path = _REPO_ROOT / "ios-backup-vault.xml"
+    assert xml_path.is_file()
+    tree = ET.fromstring(xml_path.read_text(encoding="utf-8"))
+    assert tree.findtext("Name") == "ios-backup-vault"
+    assert "ghcr.io/willyzha/ios-backup-vault" in (tree.findtext("Repository") or "")
+    icon_url = tree.findtext("Icon") or ""
+    assert icon_url.startswith("https://") and icon_url.endswith("assets/icon.png")
+    overview = tree.findtext("Overview") or ""
+    assert "iOS Backup Vault" in overview
+    assert "zero-stored-password" in overview
+    cfg_entries = [
+        elem.text or "" for elem in tree.findall("Config") if elem.attrib.get("Target") == "/config"
+    ]
+    assert cfg_entries == ["/mnt/user/appdata/ios-backup-vault"]
+
+    compose_path = _REPO_ROOT / "docker-compose.yml"
+    assert compose_path.is_file()
+    compose_txt = compose_path.read_text(encoding="utf-8")
+    assert "ghcr.io/willyzha/ios-backup-vault:latest" in compose_txt
+    assert "container_name: ios-backup-vault" in compose_txt
+
+
+def test_assets_geometry_dimensions_and_unauthenticated_routes(tmp_path: Path) -> None:
+    import xml.etree.ElementTree as ET
+
+    from PIL import Image
+
+    assets_dir = _REPO_ROOT / "assets"
+    svg_text = (assets_dir / "icon.svg").read_text(encoding="utf-8")
+    svg_root = ET.fromstring(svg_text)
+    assert svg_root.tag.endswith("svg")
+    assert svg_root.attrib.get("viewBox") == "0 0 512 512"
+    svg_without_ns = svg_text.replace("http://www.w3.org/2000/svg", "")
+    assert "http://" not in svg_without_ns.lower()
+    assert "https://" not in svg_without_ns.lower()
+    assert "<image" not in svg_text.lower()
+    assert "href=" not in svg_text.lower()
+    assert len(list(svg_root)) >= 4
+
+    with Image.open(assets_dir / "icon.png") as png_img:
+        assert png_img.size == (512, 512)
+        assert png_img.mode == "RGBA"
+        for corner in ((0, 0), (511, 0), (0, 511), (511, 511)):
+            pixel = png_img.getpixel(corner)
+            assert isinstance(pixel, tuple) and pixel[3] == 0
+
+    with Image.open(assets_dir / "apple-touch-icon.png") as touch_img:
+        assert touch_img.size == (180, 180)
+        rgb = touch_img.convert("RGB")
+        for corner in ((0, 0), (179, 0), (0, 179), (179, 179)):
+            assert rgb.getpixel(corner) == (15, 23, 42)
+
+    with Image.open(assets_dir / "favicon.ico") as ico_img:
+        ico_sizes = set(ico_img.info.get("sizes") or ())
+        assert {(16, 16), (32, 32)}.issubset(ico_sizes)
+
+    cfg = _make_config(tmp_path, worker_auth_token="strict-token", bypass_local_auth=False)
+    srv = server.create_server(cfg, host="127.0.0.1", port=0)
+    port = srv.server_address[1]
+    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread.start()
+    try:
+        for route, expected_ctype, file_name in (
+            ("/favicon.ico", "image/x-icon", "favicon.ico"),
+            ("/favicon.svg", "image/svg+xml", "icon.svg"),
+            ("/apple-touch-icon.png", "image/png", "apple-touch-icon.png"),
+            ("/assets/icon.png", "image/png", "icon.png"),
+        ):
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5.0)
+            conn.request("GET", route)
+            resp = conn.getresponse()
+            data = resp.read()
+            conn.close()
+            assert resp.status == 200, f"Expected 200 for unauthenticated {route}"
+            assert resp.getheader("Cache-Control") == "public, max-age=86400"
+            assert expected_ctype in (resp.getheader("Content-Type") or "")
+            assert data == (assets_dir / file_name).read_bytes()
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        thread.join(timeout=2.0)
+
+
+def test_webui_branding_invariants_forms_and_offline_safety() -> None:
+    webui_src = (_REPO_ROOT / "iphone_backup_worker" / "webui.py").read_text(encoding="utf-8")
+    assert '_INDEX_HTML = r"""<!doctype html>' in webui_src
+
+    html = webui.render_index_html()
+    assert "<title>iOS Backup Vault</title>" in html
+    assert '<link rel="icon" href="/favicon.svg" type="image/svg+xml">' in html
+    assert '<link rel="icon" href="/favicon.ico" sizes="any">' in html
+    assert '<link rel="apple-touch-icon" href="/apple-touch-icon.png">' in html
+    assert '<svg class="brand-icon"' in html
+    assert "<h1>iOS Backup Vault</h1>" in html
+    assert 'details id="homelab-snippets-details"' in html
+
+    # Zero external CDN links in head/markup
+    assert not re.search(r"<(?:script|link|img)\b[^>]+https?://", html, re.IGNORECASE)
+
+    # Plain-HTTP copyText() fallback
+    assert 'document.createElement("textarea")' in html
+    assert 'document.execCommand("copy")' in html
+
+    # Every form containing a password input has a hidden .sr-only autocomplete="username" input
+    forms = re.findall(r"<form\b[^>]*>.*?</form>", html, re.DOTALL)
+    pw_forms = [f for f in forms if 'type="password"' in f]
+    assert len(pw_forms) >= 5
+    for form_html in pw_forms:
+        assert 'autocomplete="username"' in form_html
+        assert 'class="sr-only"' in form_html
+    notif_form_match = re.search(r'<form id="notif-form".*?</form>', html, re.DOTALL)
+    assert notif_form_match is not None
+    assert 'autocomplete="username"' in notif_form_match.group(0)
+
+
+def test_settings_persistence_permissions_and_cleanup_preservation(tmp_path: Path) -> None:
+    cfg = _make_config(tmp_path)
+    cfg.config_dir.mkdir(parents=True, exist_ok=True)
+    cfg.config_dir.chmod(0o755)
+
+    defaults = config.load_settings(cfg)
+    assert defaults["scheduler"]["enabled"] is False
+    assert defaults["notifications"]["enabled"] is False
+
+    updated = config.merge_settings_update(
+        defaults,
+        {
+            "scheduler": {"enabled": True, "timezone": "UTC"},
+            "notifications": {
+                "enabled": True,
+                "provider": "discord",
+                "discord_webhook_url": "https://discord.com/api/webhooks/12345/secret-token",
+            },
+        },
+    )
+    config.save_settings(cfg, updated)
+
+    assert stat.S_IMODE(cfg.settings_json_path.stat().st_mode) == 0o600
+    assert stat.S_IMODE(cfg.config_dir.stat().st_mode) == 0o755
+
+    # Seed legacy pass file, restic.pass, and scheduler_state.json, then run cleanup
+    config.write_secret_file(cfg.restic_password_file, "keep-restic")
+    config.write_secret_file(cfg.device_pass_path("willy-iphone"), "legacy-ios-pass")
+    cfg.scheduler_state_json_path.write_text('{"devices":{}}\n', encoding="utf-8")
+
+    summary = config.cleanup_legacy_plaintext(cfg)
+    assert summary["pass_files_removed"] == 1
+    assert not cfg.device_pass_path("willy-iphone").exists()
+    assert cfg.restic_password_file.is_file()
+    assert cfg.settings_json_path.is_file()
+    assert cfg.scheduler_state_json_path.is_file()
+
+
+@pytest.mark.parametrize(
+    "bad_payload",
+    [
+        {"scheduler": {"timezone": "Mars/Olympus_Mons"}},
+        {"scheduler": {"timezone": ""}},
+        {"scheduler": {"window_start": "25:00"}},
+        {"scheduler": {"window_end": "9:00"}},
+        {"notifications": {"discord_webhook_url": "file:///etc/passwd"}},
+        {"notifications": {"ntfy_url": "ftp://example.com/topic"}},
+        {"notifications": {"generic_webhook_url": "https:///missing-host"}},
+    ],
+)
+def test_settings_api_rejects_invalid_inputs_with_400(
+    tmp_path: Path, bad_payload: dict[str, object]
+) -> None:
+    cfg = _make_config(tmp_path)
+    srv = server.create_server(cfg, host="127.0.0.1", port=0)
+    port = srv.server_address[1]
+    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread.start()
+    try:
+        for method in ("POST", "PUT"):
+            st, err = _http_req(
+                port,
+                method,
+                "/api/settings",
+                token=cfg.worker_auth_token,
+                body=json.dumps(bad_payload).encode("utf-8"),
+            )
+            assert st == 400
+            assert err["error"] == "invalid_settings"
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        thread.join(timeout=2.0)
+
+
+@pytest.mark.parametrize(
+    ("raw_battery", "min_pct", "req_chg", "error_str", "expected_ok", "expected_substr"),
+    [
+        (
+            {"BatteryCurrentCapacity": 55, "BatteryIsCharging": True, "ExternalConnected": True},
+            20,
+            True,
+            None,
+            True,
+            None,
+        ),
+        (
+            {"BatteryCurrentCapacity": 100, "BatteryIsCharging": False, "ExternalConnected": True},
+            20,
+            True,
+            None,
+            True,
+            None,
+        ),
+        (
+            {
+                "BatteryCurrentCapacity": 100,
+                "BatteryIsCharging": False,
+                "ExternalChargeCapable": True,
+            },
+            20,
+            True,
+            None,
+            True,
+            None,
+        ),
+        (
+            {"BatteryCurrentCapacity": 15, "BatteryIsCharging": True, "ExternalConnected": True},
+            20,
+            False,
+            None,
+            False,
+            "below minimum 20%",
+        ),
+        (
+            {"BatteryCurrentCapacity": 85, "BatteryIsCharging": False, "ExternalConnected": False},
+            20,
+            True,
+            None,
+            False,
+            "not connected to power",
+        ),
+        (
+            None,
+            20,
+            False,
+            "RemotePairing timeout",
+            False,
+            "RemotePairing timeout",
+        ),
+        (
+            None,
+            0,
+            False,
+            None,
+            True,
+            None,
+        ),
+    ],
+)
+def test_battery_parse_and_evaluate_guard(
+    raw_battery: dict[str, object] | None,
+    min_pct: int,
+    req_chg: bool,
+    error_str: str | None,
+    expected_ok: bool,
+    expected_substr: str | None,
+) -> None:
+    from iphone_backup_worker import battery
+
+    status = (
+        battery.parse_battery_status(raw_battery, source="remotepairing")
+        if raw_battery is not None
+        else None
+    )
+    ok, reason = battery.evaluate_battery_guard(
+        status,
+        min_battery_percent=min_pct,
+        require_charging=req_chg,
+        error=error_str,
+    )
+    assert ok is expected_ok
+    if expected_substr is None:
+        assert reason is None
+    else:
+        assert reason is not None and expected_substr in reason
+
+
+def test_scheduler_disabled_by_default_window_cooldowns_single_flight_and_manual_bypass(
+    tmp_path: Path,
+) -> None:
+    from datetime import datetime, timezone
+
+    from iphone_backup_worker import battery, scheduler
+
+    cfg = _make_config(tmp_path)
+    clock = {"t": datetime(2026, 12, 30, 18, 0, tzinfo=timezone.utc).timestamp()}
+    started_jobs: list[tuple[str, bool]] = []
+    battery_calls: list[str] = []
+    overdue_alerts: list[tuple[str, float]] = []
+
+    class _FakeDispatcher:
+        def notify_overdue(self, device: str, hours: float) -> bool:
+            overdue_alerts.append((device, hours))
+            return True
+
+    class _FakeManager:
+        def __init__(self) -> None:
+            self.busy = False
+            self.last_jobs: dict[str, dict[str, object]] = {}
+
+        def reload_devices(self) -> None:
+            pass
+
+        def get_status(self) -> dict[str, object]:
+            return {"busy": self.busy}
+
+        def get_last_job_by_device(self) -> dict[str, dict[str, object]]:
+            return self.last_jobs
+
+        def start_backup(
+            self,
+            device_name: str,
+            ip_hint: str | None = None,
+            passcode_wait_timeout: int | None = None,
+            usb_mode: bool = False,
+        ) -> dict[str, str]:
+            _ = (ip_hint, passcode_wait_timeout)
+            started_jobs.append((device_name, usb_mode))
+            return {"status": "accepted", "job_id": "sched-1", "device": device_name}
+
+    def fake_battery_query(udid: str, ip: str | None = None) -> battery.BatteryStatus:
+        _ = ip
+        battery_calls.append(udid)
+        if len(battery_calls) == 1:
+            return battery.BatteryStatus(
+                battery_percent=10,
+                is_charging=False,
+                external_connected=False,
+                source="remotepairing",
+                raw={},
+            )
+        return battery.BatteryStatus(
+            battery_percent=80,
+            is_charging=True,
+            external_connected=True,
+            source="remotepairing",
+            raw={},
+        )
+
+    mgr = _FakeManager()
+    sched = scheduler.BackupScheduler(
+        cfg,
+        mgr,
+        dispatcher=_FakeDispatcher(),  # type: ignore[arg-type]
+        battery_query=fake_battery_query,
+        now_fn=lambda: clock["t"],
+    )
+
+    # 1. Disabled by default: never polls battery or dispatches jobs
+    sched.tick_once()
+    assert battery_calls == []
+    assert started_jobs == []
+
+    # 2. Enable scheduler in UTC window 09:00-22:30; outside window (03:00 UTC) skips
+    config.save_settings(
+        cfg,
+        {
+            "scheduler": {
+                "enabled": True,
+                "timezone": "UTC",
+                "window_start": "09:00",
+                "window_end": "22:30",
+                "interval_hours": 24,
+                "battery_guard_enabled": True,
+                "min_battery_percent": 50,
+                "require_charging": True,
+            },
+            "notifications": {
+                "enabled": True,
+                "provider": "generic",
+                "generic_webhook_url": "https://hooks.example.com/hook",
+                "overdue_days": 2,
+                "events": {"overdue": True},
+            },
+        },
+    )
+    clock["t"] = datetime(2026, 12, 31, 3, 0, tzinfo=timezone.utc).timestamp()
+    sched.tick_once()
+    assert battery_calls == []
+    assert started_jobs == []
+
+    # 3. Inside window (12:00 UTC): low battery skips and sets 15m cooldown
+    clock["t"] = datetime(2026, 12, 31, 12, 0, tzinfo=timezone.utc).timestamp()
+    status = sched.tick_once()
+    assert len(battery_calls) == 1
+    assert started_jobs == []
+    dev_st = status["devices"]["willy-iphone"]
+    assert "below minimum 50%" in dev_st["last_skip_reason"]
+    assert dev_st["next_retry_at"] == clock["t"] + scheduler.BATTERY_SKIP_COOLDOWN_SECONDS
+
+    # 5m later: still in 15m cooldown, does not re-poll battery
+    clock["t"] += 300
+    sched.tick_once()
+    assert len(battery_calls) == 1
+
+    # After 15m cooldown while manager is busy: skips without polling battery
+    clock["t"] += 700
+    mgr.busy = True
+    sched.tick_once()
+    assert len(battery_calls) == 1
+
+    # Manager idle + external lock held: skips without polling battery or dispatching
+    mgr.busy = False
+    with config.acquire_job_lock(cfg.job_lock_path):
+        sched.tick_once()
+    assert len(battery_calls) == 1
+    assert started_jobs == []
+
+    # Lock free + battery 80% charging -> dispatches scheduled backup
+    sched.tick_once()
+    assert len(battery_calls) == 2
+    assert started_jobs == [("willy-iphone", False)]
+
+    # 4. Failure 60m backoff, cleared on succeeded
+    fail_res = runner.JobResult(
+        job_id="j-fail",
+        device="willy-iphone",
+        status="failed",
+        error_code="device_unreachable",
+        error_message="offline",
+        started_at="2026-12-31T12:17:00Z",
+        finished_at="2026-12-31T12:18:00Z",
+        duration_seconds=60,
+        stage="tunnel",
+        backup_bytes=None,
+    )
+    sched.on_job_finished(fail_res, job_type="backup")
+    clock["t"] += 1800  # 30m < 60m backoff
+    sched.tick_once()
+    assert len(started_jobs) == 1
+
+    ok_res = runner.JobResult(
+        job_id="j-ok",
+        device="willy-iphone",
+        status="succeeded",
+        error_code=None,
+        error_message=None,
+        started_at="2026-12-31T12:48:00Z",
+        finished_at="2026-12-31T12:50:00Z",
+        duration_seconds=120,
+        stage="done",
+        backup_bytes=5000,
+    )
+    sched.on_job_finished(ok_res, job_type="backup")
+    # Interval check blocks immediate rerun once last_succeeded_at is recent
+    mgr.last_jobs["willy-iphone"] = {"last_succeeded_at": "2026-12-31T12:50:00Z"}
+    sched.tick_once()
+    assert len(started_jobs) == 1
+
+    # 5. Overdue 24h throttling (overdue_days=2 => 48h after last_succeeded_at)
+    clock["t"] = datetime(2027, 1, 2, 13, 0, tzinfo=timezone.utc).timestamp()
+    sched.tick_once()
+    assert len(overdue_alerts) == 1
+    clock["t"] += 3600  # 1h later < 24h throttle
+    sched.tick_once()
+    assert len(overdue_alerts) == 1
+    clock["t"] += 24 * 3600
+    sched.tick_once()
+    assert len(overdue_alerts) == 2
+
+    # 6. Manual POST /backup bypasses battery guard even when scheduler requires 99% battery
+    config.save_settings(
+        cfg,
+        {
+            "scheduler": {
+                "enabled": True,
+                "battery_guard_enabled": True,
+                "min_battery_percent": 99,
+                "require_charging": True,
+            }
+        },
+    )
+    manual_started = threading.Event()
+
+    class _ManualRunner:
+        def run_backup_job(self, device: config.DeviceConfig, job_id: str, **_kw: object) -> object:
+            manual_started.set()
+            return runner.JobResult(
+                job_id=job_id,
+                device=device.name,
+                status="succeeded",
+                error_code=None,
+                error_message=None,
+                started_at="2027-01-03T13:00:00Z",
+                finished_at="2027-01-03T13:00:01Z",
+                duration_seconds=1,
+                stage="done",
+                backup_bytes=42,
+            )
+
+    manual_mgr = server.JobManager(cfg, runner=_ManualRunner())  # type: ignore[arg-type]
+    srv = server.create_server(cfg, host="127.0.0.1", port=0, manager=manual_mgr)
+    port = srv.server_address[1]
+    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread.start()
+    try:
+        st, body = _http_req(
+            port,
+            "POST",
+            "/backup",
+            token=cfg.worker_auth_token,
+            body=b'{"device":"willy-iphone"}',
+        )
+        assert st == 202
+        assert body["status"] == "accepted"
+        assert manual_started.wait(timeout=2.0)
+        manual_mgr.shutdown(wait_timeout=2.0)
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        thread.join(timeout=2.0)
+
+
+def test_settings_secret_masking_partial_update_and_clear(tmp_path: Path) -> None:
+    cfg = _make_config(tmp_path)
+    srv = server.create_server(cfg, host="127.0.0.1", port=0)
+    port = srv.server_address[1]
+    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread.start()
+    try:
+        st_unauth, _ = _http_req(port, "GET", "/api/settings")
+        assert st_unauth == 401
+
+        secrets_payload = {
+            "notifications": {
+                "enabled": True,
+                "provider": "discord",
+                "discord_webhook_url": "https://discord.com/api/webhooks/111/secret-discord",
+                "telegram_bot_token": "999999:secret-telegram-token",
+                "telegram_chat_id": "-100123456",
+                "ntfy_url": "https://ntfy.sh/secret-topic-name",
+                "ntfy_token": "tk_secret_ntfy_token",
+                "generic_webhook_url": "https://hooks.example.com/secret-endpoint",
+                "generic_webhook_secret": "hmac-super-secret",
+            }
+        }
+        st, saved_resp = _http_req(
+            port,
+            "POST",
+            "/api/settings",
+            token=cfg.worker_auth_token,
+            body=json.dumps(secrets_payload).encode("utf-8"),
+        )
+        assert st == 200
+        raw_saved_resp = json.dumps(saved_resp)
+        for secret_val in (
+            "secret-discord",
+            "secret-telegram-token",
+            "secret-topic-name",
+            "tk_secret_ntfy_token",
+            "secret-endpoint",
+            "hmac-super-secret",
+        ):
+            assert secret_val not in raw_saved_resp
+
+        st, get_resp = _http_req(port, "GET", "/api/settings", token=cfg.worker_auth_token)
+        assert st == 200
+        notif_get = get_resp["settings"]["notifications"]  # type: ignore[index]
+        for field in config.SECRET_FIELDS:
+            assert notif_get[f"has_{field}"] is True
+            assert "••••" in notif_get[field]
+
+        # Partial update omitting secrets or sending blank preserves all saved secrets
+        st, _ = _http_req(
+            port,
+            "PUT",
+            "/api/settings",
+            token=cfg.worker_auth_token,
+            body=json.dumps(
+                {
+                    "notifications": {
+                        "overdue_days": 10,
+                        "discord_webhook_url": "",
+                        "telegram_bot_token": notif_get["telegram_bot_token"],
+                    }
+                }
+            ).encode("utf-8"),
+        )
+        assert st == 200
+        disk_settings = config.load_settings(cfg)
+        assert disk_settings["notifications"]["overdue_days"] == 10
+        assert (
+            disk_settings["notifications"]["discord_webhook_url"]
+            == "https://discord.com/api/webhooks/111/secret-discord"
+        )
+        assert (
+            disk_settings["notifications"]["telegram_bot_token"] == "999999:secret-telegram-token"
+        )
+
+        # Explicit clear_discord_webhook_url clears only that field
+        st, clr_resp = _http_req(
+            port,
+            "POST",
+            "/api/settings",
+            token=cfg.worker_auth_token,
+            body=json.dumps({"notifications": {"clear_discord_webhook_url": True}}).encode("utf-8"),
+        )
+        assert st == 200
+        assert clr_resp["settings"]["notifications"]["has_discord_webhook_url"] is False  # type: ignore[index]
+        assert clr_resp["settings"]["notifications"]["has_telegram_bot_token"] is True  # type: ignore[index]
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        thread.join(timeout=2.0)
+
+
+def test_notification_dispatcher_providers_events_and_secret_scrubbing(tmp_path: Path) -> None:
+    import hashlib
+    import hmac as hmac_mod
+
+    from iphone_backup_worker import notifications
+
+    cfg = _make_config(tmp_path)
+    clock = {"t": 1_700_000_000.0}
+    sent_posts: list[tuple[str, bytes, dict[str, str]]] = []
+
+    def fake_post(
+        url: str, body: bytes, headers: dict[str, str], _timeout: float
+    ) -> tuple[int, str]:
+        sent_posts.append((url, body, headers))
+        return (200, "ok")
+
+    disp = notifications.NotificationDispatcher(cfg, http_post=fake_post, now_fn=lambda: clock["t"])
+
+    def _job(
+        status: str = "succeeded",
+        error_code: str | None = None,
+        error_message: str | None = None,
+    ) -> runner.JobResult:
+        return runner.JobResult(
+            job_id="j1",
+            device="willy-iphone",
+            status=status,
+            error_code=error_code,
+            error_message=error_message,
+            started_at="2026-12-31T00:00:00Z",
+            finished_at="2026-12-31T00:01:00Z",
+            duration_seconds=60,
+            stage="done" if status == "succeeded" else "backup",
+            backup_bytes=2048 if status == "succeeded" else None,
+        )
+
+    # 1. Discord embed
+    config.save_settings(
+        cfg,
+        {
+            "notifications": {
+                "enabled": True,
+                "provider": "discord",
+                "discord_webhook_url": "https://discord.com/api/webhooks/1/tok-abc",
+            }
+        },
+    )
+    assert disp.notify_job_result(_job("succeeded"), job_type="backup") is True
+    url, body, headers = sent_posts[-1]
+    assert url == "https://discord.com/api/webhooks/1/tok-abc"
+    assert headers["Content-Type"] == "application/json"
+    embed = json.loads(body.decode("utf-8"))["embeds"][0]
+    assert "Backup Succeeded" in embed["title"]
+    assert embed["color"] == 0x22C55E
+
+    # Non-backup jobs (stage/export) and cancelled jobs never notify
+    prev_count = len(sent_posts)
+    assert disp.notify_job_result(_job("succeeded"), job_type="stage") is False
+    assert disp.notify_job_result(_job("succeeded"), job_type="export") is False
+    assert disp.notify_job_result(_job("cancelled", "cancelled"), job_type="backup") is False
+    assert len(sent_posts) == prev_count
+
+    # 2. Telegram + pairing_expired re-pair hint + 24h dedup + reset on success
+    config.save_settings(
+        cfg,
+        {
+            "notifications": {
+                "enabled": True,
+                "provider": "telegram",
+                "telegram_bot_token": "12345:tg-secret",
+                "telegram_chat_id": "-10042",
+            }
+        },
+    )
+    assert (
+        disp.notify_job_result(
+            _job("failed", "pairing_expired", "InvalidHostIDError"), job_type="backup"
+        )
+        is True
+    )
+    url, body, _ = sent_posts[-1]
+    assert url == "https://api.telegram.org/bot12345:tg-secret/sendMessage"
+    tg_payload = json.loads(body.decode("utf-8"))
+    assert tg_payload["chat_id"] == "-10042"
+    assert "ios-backup-vault pair --name willy-iphone" in tg_payload["text"]
+
+    # Duplicate failure within 24h is suppressed, then reset after a succeeded backup
+    assert (
+        disp.notify_job_result(
+            _job("failed", "pairing_expired", "InvalidHostIDError"), job_type="backup"
+        )
+        is False
+    )
+    assert disp.notify_job_result(_job("succeeded"), job_type="backup") is True
+    assert (
+        disp.notify_job_result(
+            _job("failed", "pairing_expired", "InvalidHostIDError"), job_type="backup"
+        )
+        is True
+    )
+
+    # 3. ntfy headers + Bearer token + overdue alert
+    config.save_settings(
+        cfg,
+        {
+            "notifications": {
+                "enabled": True,
+                "provider": "ntfy",
+                "ntfy_url": "https://ntfy.sh/my-secret-topic",
+                "ntfy_token": "ntfy-bearer-tok",
+            }
+        },
+    )
+    assert disp.notify_overdue("willy-iphone", hours=192.0) is True
+    url, body, headers = sent_posts[-1]
+    assert url == "https://ntfy.sh/my-secret-topic"
+    assert headers["Authorization"] == "Bearer ntfy-bearer-tok"
+    assert "Overdue" in headers["Title"]
+    assert b"8.0 days" in body
+
+    # 4. Generic JSON + HMAC X-Webhook-Signature
+    config.save_settings(
+        cfg,
+        {
+            "notifications": {
+                "enabled": True,
+                "provider": "generic",
+                "generic_webhook_url": "https://hooks.example.com/vault",
+                "generic_webhook_secret": "hmac-key-xyz",
+            }
+        },
+    )
+    assert disp.notify_job_result(_job("failed", "backup_failed", "disk full"), job_type="backup")
+    url, body, headers = sent_posts[-1]
+    assert url == "https://hooks.example.com/vault"
+    expected_sig = hmac_mod.new(b"hmac-key-xyz", body, hashlib.sha256).hexdigest()
+    assert headers["X-Webhook-Signature"] == f"sha256={expected_sig}"
+    gen_json = json.loads(body.decode("utf-8"))
+    assert gen_json["event"] == "failure"
+    assert gen_json["error_code"] == "backup_failed"
+
+    # 5. POST /api/notifications/test scrubs secret URLs/tokens from 422 error responses
+    def failing_post(
+        url: str, _body: bytes, headers: dict[str, str], _timeout: float
+    ) -> tuple[int, str]:
+        raise RuntimeError(
+            f"POST {url} failed with {headers.get('Authorization', '')} bot987654:XYZ_SECRET"
+        )
+
+    fail_disp = notifications.NotificationDispatcher(cfg, http_post=failing_post)
+    srv = server.create_server(cfg, host="127.0.0.1", port=0, dispatcher=fail_disp)
+    port = srv.server_address[1]
+    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread.start()
+    try:
+        st, err = _http_req(
+            port,
+            "POST",
+            "/api/notifications/test",
+            token=cfg.worker_auth_token,
+            body=json.dumps(
+                {
+                    "notifications": {
+                        "enabled": True,
+                        "provider": "ntfy",
+                        "ntfy_url": "https://ntfy.sh/super-secret-room-name",
+                        "ntfy_token": "super-secret-ntfy-token",
+                    }
+                }
+            ).encode("utf-8"),
+        )
+        assert st == 422
+        assert err["error"] == "notification_failed"
+        err_msg = str(err["message"])
+        assert "super-secret-room-name" not in err_msg
+        assert "super-secret-ntfy-token" not in err_msg
+        assert "XYZ_SECRET" not in err_msg
+        assert "[REDACTED]" in err_msg
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        thread.join(timeout=2.0)
+
+
+def test_notification_default_http_post_supports_url_userinfo(tmp_path: Path) -> None:
+    import base64
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    from iphone_backup_worker import notifications
+
+    received: list[tuple[str, str | None, bytes]] = []
+
+    class _CaptureHandler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length", "0"))
+            body = self.rfile.read(length)
+            received.append((self.path, self.headers.get("Authorization"), body))
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"ok")
+
+        def log_message(self, *_args: object) -> None:
+            return
+
+    cap_srv = HTTPServer(("127.0.0.1", 0), _CaptureHandler)
+    cap_port = cap_srv.server_address[1]
+    cap_thread = threading.Thread(target=cap_srv.serve_forever, daemon=True)
+    cap_thread.start()
+    try:
+        cfg = _make_config(tmp_path)
+        config.save_settings(
+            cfg,
+            {
+                "notifications": {
+                    "enabled": True,
+                    "provider": "ntfy",
+                    "ntfy_url": f"http://alice:hunter2@127.0.0.1:{cap_port}/mytopic",
+                }
+            },
+        )
+        redacted = config.redact_settings(config.load_settings(cfg))
+        assert "alice" not in redacted["notifications"]["ntfy_url"]
+        assert "hunter2" not in redacted["notifications"]["ntfy_url"]
+
+        disp = notifications.NotificationDispatcher(cfg)
+        res = disp.send_test()
+        assert res == {"status": "sent", "provider": "ntfy"}
+        assert len(received) == 1
+        req_path, auth_header, _ = received[0]
+        assert req_path == "/mytopic"
+        expected_auth = "Basic " + base64.b64encode(b"alice:hunter2").decode("ascii")
+        assert auth_header == expected_auth
+    finally:
+        cap_srv.shutdown()
+        cap_srv.server_close()
+        cap_thread.join(timeout=2.0)

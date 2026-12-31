@@ -34,4 +34,4 @@ case "$cmd" in
     ;;
 esac
 
-exec iphone-backup "$@"
+exec ios-backup-vault "$@"

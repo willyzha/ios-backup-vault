@@ -1,4 +1,4 @@
-"""Automated encrypted iPhone/iPad backup and iMessage archive worker."""
+"""iOS Backup Vault — automated encrypted iPhone/iPad backup, Messages viewer, and restic vault."""
 
 __all__ = ["__version__"]
 __version__ = "0.1.0"

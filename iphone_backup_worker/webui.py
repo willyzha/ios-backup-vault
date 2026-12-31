@@ -8,7 +8,10 @@ _INDEX_HTML = r"""<!doctype html>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>iPhone Backup Worker</title>
+  <title>iOS Backup Vault</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="icon" href="/favicon.ico" sizes="any">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
   <style>
     :root {
       color-scheme: dark;
@@ -59,6 +62,18 @@ _INDEX_HTML = r"""<!doctype html>
       justify-content: space-between;
       gap: 0.75rem 1rem;
       margin-bottom: 1.15rem;
+    }
+    .brand-lockup {
+      display: flex;
+      align-items: center;
+      gap: 0.78rem;
+    }
+    .brand-icon {
+      width: 40px;
+      height: 40px;
+      flex-shrink: 0;
+      border-radius: 10px;
+      box-shadow: 0 4px 14px rgba(2, 132, 199, 0.28);
     }
     h1 { margin: 0; font-size: 1.45rem; font-weight: 700; letter-spacing: -0.02em; }
     h2 { margin: 0 0 0.75rem; font-size: 1.05rem; font-weight: 650; }
@@ -816,14 +831,53 @@ _INDEX_HTML = r"""<!doctype html>
       margin: 0.65rem 0 0.85rem;
     }
     .checklist-box .checkbox-row { margin: 0.32rem 0; }
+    .sub-box {
+      border: 1px solid var(--border);
+      background: var(--surface-3);
+      border-radius: 10px;
+      padding: 0.8rem 0.9rem;
+      margin: 0.55rem 0 0.85rem;
+    }
+    .sched-status-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+      gap: 0.65rem;
+      margin-top: 0.65rem;
+    }
+    .sched-dev-card {
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      border-radius: 9px;
+      padding: 0.7rem 0.85rem;
+      font-size: 0.82rem;
+    }
+    .per-dev-override {
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      border-radius: 9px;
+      padding: 0.7rem 0.85rem;
+      margin-bottom: 0.6rem;
+    }
+    .per-dev-override:last-child { margin-bottom: 0; }
   </style>
 </head>
 <body>
   <div class="wrap">
     <header>
-      <div>
-        <h1>iPhone Backup Worker</h1>
-        <p class="sub">Local Unraid onboarding &amp; encrypted iOS backup manager</p>
+      <div class="brand-lockup">
+        <svg class="brand-icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="40" height="40" aria-hidden="true">
+          <rect x="24" y="24" width="464" height="464" rx="108" ry="108" fill="#0f172a"/>
+          <rect x="208" y="90" width="170" height="280" rx="28" ry="28" fill="#0284c7"/>
+          <rect x="172" y="116" width="170" height="284" rx="28" ry="28" fill="#38bdf8"/>
+          <rect x="134" y="142" width="170" height="288" rx="30" ry="30" fill="#f8fafc"/>
+          <rect x="196" y="158" width="46" height="11" rx="5.5" ry="5.5" fill="#0f172a"/>
+          <circle cx="219" cy="268" r="19" fill="#38bdf8"/>
+          <rect x="209" y="276" width="20" height="38" rx="10" ry="10" fill="#38bdf8"/>
+        </svg>
+        <div>
+          <h1>iOS Backup Vault</h1>
+          <p class="sub">Local encrypted iOS backup, Messages &amp; Restic vault</p>
+        </div>
       </div>
       <div class="row">
         <span id="health-pill" class="pill">Checking health…</span>
@@ -839,7 +893,7 @@ _INDEX_HTML = r"""<!doctype html>
         <code>sessionStorage</code> and sent as an <code>Authorization: Bearer</code> header).
       </p>
       <form id="auth-form" class="row">
-        <input type="text" name="username" value="iphone-backup-worker" autocomplete="username" class="sr-only" tabindex="-1" aria-hidden="true">
+        <input type="text" name="username" value="ios-backup-vault" autocomplete="username" class="sr-only" tabindex="-1" aria-hidden="true">
         <div class="pw-wrap" style="flex:1 1 260px;">
           <input id="token-input" type="password" placeholder="Paste WORKER_AUTH_TOKEN…" autocomplete="current-password" required>
           <button class="pw-toggle" type="button" data-toggle-pw="token-input">Show</button>
@@ -1240,22 +1294,273 @@ _INDEX_HTML = r"""<!doctype html>
           </form>
         </section>
 
-        <section class="card">
-          <h2>Homelab Config Snippets (Copy-Paste)</h2>
-          <p class="hint">
-            Use these after assigning static IPs above to register your devices on <code>kir-pi-primary</code>, <code>kir-pi-secondary</code>, and <code>kir-router</code>.
-          </p>
-          <div class="code-head">
-            <h3>Pi Coordinator (<code>sudo rpi-set-iphone-backup</code>)</h3>
-            <button id="copy-pis-btn" class="secondary sm" type="button">Copy</button>
+        <section id="scheduler-card" class="card">
+          <div class="card-header">
+            <div>
+              <h2>Automated Scheduler &amp; Battery Guard</h2>
+              <p class="hint" style="margin:0.15rem 0 0;">
+                Optional built-in schedule for standalone Docker/Unraid deployments.
+              </p>
+            </div>
+            <span id="sched-state-pill" class="pill">Disabled</span>
           </div>
-          <pre id="snippet-pis" class="mono"># Pair a device with a static IP above to generate DEVICES=...</pre>
-          <div class="code-head">
-            <h3>OpenWrt Static Leases (<code>openwrt/hosts/kir-router/dhcp.nix</code>)</h3>
-            <button id="copy-dhcp-btn" class="secondary sm" type="button">Copy</button>
+          <div class="callout info">
+            <strong>External Pi Coordinator Users:</strong> Built-in scheduling is <strong>disabled by default</strong>. Keep it disabled if you run the Raspberry Pi HA coordinator so the two schedulers never compete.
           </div>
-          <pre id="snippet-dhcp" class="mono"># Pair a device with a static IP above to generate dhcp.nix snippets</pre>
+          <form id="scheduler-form">
+            <label class="checkbox-row">
+              <input id="sched-enabled" type="checkbox">
+              <span><strong>Enable built-in automated backups</strong></span>
+            </label>
+            <div class="row">
+              <div class="field">
+                <label for="sched-interval">Interval (hours, 1–720)</label>
+                <input id="sched-interval" type="number" min="1" max="720" value="24" required>
+              </div>
+              <div class="field">
+                <label for="sched-win-start">Window Start (24h)</label>
+                <input id="sched-win-start" type="time" value="09:00" required>
+              </div>
+              <div class="field">
+                <label for="sched-win-end">Window End (24h)</label>
+                <input id="sched-win-end" type="time" value="22:30" required>
+              </div>
+            </div>
+            <div class="row">
+              <div class="field">
+                <label for="sched-tz">Timezone (IANA)</label>
+                <input id="sched-tz" type="text" list="tz-suggestions" value="America/Los_Angeles" placeholder="America/Los_Angeles" required>
+                <datalist id="tz-suggestions">
+                  <option value="America/Los_Angeles"></option>
+                  <option value="America/Denver"></option>
+                  <option value="America/Chicago"></option>
+                  <option value="America/New_York"></option>
+                  <option value="UTC"></option>
+                  <option value="Europe/London"></option>
+                  <option value="Europe/Berlin"></option>
+                  <option value="Asia/Tokyo"></option>
+                  <option value="Australia/Sydney"></option>
+                </datalist>
+              </div>
+              <div class="field">
+                <label for="sched-passcode-timeout">Passcode Wait Timeout (30–1800s)</label>
+                <input id="sched-passcode-timeout" type="number" min="30" max="1800" value="300" required>
+              </div>
+            </div>
+
+            <div class="sub-box">
+              <label class="checkbox-row" style="margin-top:0;">
+                <input id="sched-battery-guard" type="checkbox" checked>
+                <span><strong>Enable Battery &amp; Charging Pre-Backup Guard</strong> (queries <code>com.apple.mobile.battery</code> before scheduled runs)</span>
+              </label>
+              <div class="row" style="align-items:flex-end;">
+                <div class="field" style="margin-bottom:0;max-width:220px;">
+                  <label for="sched-min-battery">Minimum Battery % (0–100)</label>
+                  <input id="sched-min-battery" type="number" min="0" max="100" value="20" required>
+                </div>
+                <label class="checkbox-row" style="margin-bottom:0.35rem;">
+                  <input id="sched-require-charging" type="checkbox">
+                  <span>Require device plugged in / charging</span>
+                </label>
+              </div>
+            </div>
+
+            <details id="sched-per-device-details" style="margin-bottom:0.85rem;">
+              <summary style="cursor:pointer;font-size:0.86rem;font-weight:600;color:#7dd3fc;">Per-Device Schedule Overrides (optional)</summary>
+              <div id="sched-per-device-list" style="margin-top:0.65rem;">
+                <p class="hint" style="margin:0;">Pair a device to configure per-device overrides.</p>
+              </div>
+            </details>
+
+            <div class="row">
+              <button id="sched-save-btn" type="submit">Save Settings</button>
+              <button id="sched-refresh-btn" class="secondary sm" type="button">Refresh Status</button>
+            </div>
+          </form>
+
+          <div style="margin-top:0.95rem;border-top:1px solid var(--border);padding-top:0.75rem;">
+            <div class="row-between">
+              <h3 style="margin:0;">Scheduler Status</h3>
+              <span id="sched-status-summary" class="hint" style="margin:0;">Loading…</span>
+            </div>
+            <div id="sched-status-list" class="sched-status-grid"></div>
+          </div>
         </section>
+
+        <section id="notifications-card" class="card">
+          <div class="card-header">
+            <div>
+              <h2>Notifications &amp; Webhooks</h2>
+              <p class="hint" style="margin:0.15rem 0 0;">
+                Send alerts for backup success, failures, expired Wi-Fi pairing, and overdue devices. Secrets are stored <code>0600</code> and masked on read.
+              </p>
+            </div>
+            <span id="notif-state-pill" class="pill">Disabled</span>
+          </div>
+          <form id="notif-form">
+            <input type="text" name="username" value="ios-backup-vault-notifications" autocomplete="username" class="sr-only" tabindex="-1" aria-hidden="true">
+            <label class="checkbox-row">
+              <input id="notif-enabled" type="checkbox">
+              <span><strong>Enable notifications</strong></span>
+            </label>
+            <div class="row">
+              <div class="field">
+                <label for="notif-provider">Provider</label>
+                <select id="notif-provider">
+                  <option value="none">None (disabled)</option>
+                  <option value="discord">Discord Webhook</option>
+                  <option value="telegram">Telegram Bot</option>
+                  <option value="ntfy">ntfy</option>
+                  <option value="generic">Generic JSON Webhook</option>
+                </select>
+              </div>
+              <div class="field" style="max-width:240px;">
+                <label for="notif-overdue-days">Overdue Alert Threshold (days, 1–365)</label>
+                <input id="notif-overdue-days" type="number" min="1" max="365" step="1" value="7" required>
+              </div>
+            </div>
+
+            <div id="notif-fields-discord" class="sub-box hidden">
+              <div class="field" style="margin-bottom:0.35rem;">
+                <div class="row-between">
+                  <label for="notif-discord-url">Discord Webhook URL</label>
+                  <span id="notif-discord-url-status" class="pill hidden"></span>
+                </div>
+                <div class="pw-wrap">
+                  <input id="notif-discord-url" type="password" autocomplete="new-password" placeholder="https://discord.com/api/webhooks/...">
+                  <button class="pw-toggle" type="button" data-toggle-pw="notif-discord-url">Show</button>
+                </div>
+              </div>
+              <label id="notif-clear-discord-wrap" class="checkbox-row hidden" style="margin-bottom:0;">
+                <input id="notif-clear-discord-url" type="checkbox">
+                <span>Clear saved Discord webhook URL</span>
+              </label>
+            </div>
+
+            <div id="notif-fields-telegram" class="sub-box hidden">
+              <div class="field">
+                <div class="row-between">
+                  <label for="notif-telegram-token">Telegram Bot Token</label>
+                  <span id="notif-telegram-token-status" class="pill hidden"></span>
+                </div>
+                <div class="pw-wrap">
+                  <input id="notif-telegram-token" type="password" autocomplete="new-password" placeholder="123456789:ABC...">
+                  <button class="pw-toggle" type="button" data-toggle-pw="notif-telegram-token">Show</button>
+                </div>
+              </div>
+              <label id="notif-clear-telegram-wrap" class="checkbox-row hidden" style="margin-top:-0.25rem;margin-bottom:0.6rem;">
+                <input id="notif-clear-telegram-token" type="checkbox">
+                <span>Clear saved Telegram bot token</span>
+              </label>
+              <div class="field" style="margin-bottom:0;">
+                <label for="notif-telegram-chat-id">Telegram Chat ID</label>
+                <input id="notif-telegram-chat-id" type="text" placeholder="e.g. 123456789 or -1001234567890">
+              </div>
+            </div>
+
+            <div id="notif-fields-ntfy" class="sub-box hidden">
+              <div class="field">
+                <div class="row-between">
+                  <label for="notif-ntfy-url">ntfy Topic URL</label>
+                  <span id="notif-ntfy-url-status" class="pill hidden"></span>
+                </div>
+                <div class="pw-wrap">
+                  <input id="notif-ntfy-url" type="password" autocomplete="new-password" placeholder="https://ntfy.sh/my-ios-backup-topic">
+                  <button class="pw-toggle" type="button" data-toggle-pw="notif-ntfy-url">Show</button>
+                </div>
+              </div>
+              <label id="notif-clear-ntfy-url-wrap" class="checkbox-row hidden" style="margin-top:-0.25rem;margin-bottom:0.6rem;">
+                <input id="notif-clear-ntfy-url" type="checkbox">
+                <span>Clear saved ntfy URL</span>
+              </label>
+              <div class="field" style="margin-bottom:0.35rem;">
+                <div class="row-between">
+                  <label for="notif-ntfy-token">ntfy Access Token (optional)</label>
+                  <span id="notif-ntfy-token-status" class="pill hidden"></span>
+                </div>
+                <div class="pw-wrap">
+                  <input id="notif-ntfy-token" type="password" autocomplete="new-password" placeholder="Optional Bearer token">
+                  <button class="pw-toggle" type="button" data-toggle-pw="notif-ntfy-token">Show</button>
+                </div>
+              </div>
+              <label id="notif-clear-ntfy-token-wrap" class="checkbox-row hidden" style="margin-bottom:0;">
+                <input id="notif-clear-ntfy-token" type="checkbox">
+                <span>Clear saved ntfy token</span>
+              </label>
+            </div>
+
+            <div id="notif-fields-generic" class="sub-box hidden">
+              <div class="field">
+                <div class="row-between">
+                  <label for="notif-generic-url">Webhook URL (<code>http://</code> or <code>https://</code>)</label>
+                  <span id="notif-generic-url-status" class="pill hidden"></span>
+                </div>
+                <div class="pw-wrap">
+                  <input id="notif-generic-url" type="password" autocomplete="new-password" placeholder="https://hooks.example.com/ios-backup">
+                  <button class="pw-toggle" type="button" data-toggle-pw="notif-generic-url">Show</button>
+                </div>
+              </div>
+              <label id="notif-clear-generic-url-wrap" class="checkbox-row hidden" style="margin-top:-0.25rem;margin-bottom:0.6rem;">
+                <input id="notif-clear-generic-url" type="checkbox">
+                <span>Clear saved webhook URL</span>
+              </label>
+              <div class="field" style="margin-bottom:0.35rem;">
+                <div class="row-between">
+                  <label for="notif-generic-secret">HMAC-SHA256 Signing Secret (optional)</label>
+                  <span id="notif-generic-secret-status" class="pill hidden"></span>
+                </div>
+                <div class="pw-wrap">
+                  <input id="notif-generic-secret" type="password" autocomplete="new-password" placeholder="Adds X-Webhook-Signature header">
+                  <button class="pw-toggle" type="button" data-toggle-pw="notif-generic-secret">Show</button>
+                </div>
+              </div>
+              <label id="notif-clear-generic-secret-wrap" class="checkbox-row hidden" style="margin-bottom:0;">
+                <input id="notif-clear-generic-secret" type="checkbox">
+                <span>Clear saved signing secret</span>
+              </label>
+            </div>
+
+            <div style="margin:0.5rem 0 0.85rem;">
+              <label style="display:block;margin-bottom:0.35rem;">Trigger Events</label>
+              <div class="row" style="gap:1rem;">
+                <label class="checkbox-row" style="margin:0;"><input id="notif-ev-success" type="checkbox" checked><span>Backup succeeded</span></label>
+                <label class="checkbox-row" style="margin:0;"><input id="notif-ev-failure" type="checkbox" checked><span>Backup failed</span></label>
+                <label class="checkbox-row" style="margin:0;"><input id="notif-ev-pairing" type="checkbox" checked><span>Pairing expired</span></label>
+                <label class="checkbox-row" style="margin:0;"><input id="notif-ev-overdue" type="checkbox" checked><span>Backup overdue</span></label>
+              </div>
+            </div>
+
+            <div class="row">
+              <button id="notif-save-btn" type="submit">Save Settings</button>
+              <button id="notif-test-btn" type="button" class="secondary">Send Test Notification</button>
+            </div>
+          </form>
+        </section>
+
+        <details id="homelab-snippets-details" class="card">
+          <summary>
+            <span class="summary-title">
+              <span class="summary-caret">&#9656;</span>
+              Personal Homelab Config Snippets (Copy-Paste)
+            </span>
+            <span class="hint" style="margin:0;">Optional Pi coordinator &amp; OpenWrt DHCP helpers</span>
+          </summary>
+          <div style="margin-top:0.75rem;">
+            <p class="hint">
+              For setups running the external Raspberry Pi HA coordinator (<code>kir-pi-primary</code>, <code>kir-pi-secondary</code>) and OpenWrt (<code>kir-router</code>), copy these snippets after assigning static IPs above.
+            </p>
+            <div class="code-head">
+              <h3>Pi Coordinator (<code>sudo rpi-set-iphone-backup</code>)</h3>
+              <button id="copy-pis-btn" class="secondary sm" type="button">Copy</button>
+            </div>
+            <pre id="snippet-pis" class="mono"># Pair a device with a static IP above to generate DEVICES=...</pre>
+            <div class="code-head">
+              <h3>OpenWrt Static Leases (<code>openwrt/hosts/kir-router/dhcp.nix</code>)</h3>
+              <button id="copy-dhcp-btn" class="secondary sm" type="button">Copy</button>
+            </div>
+            <pre id="snippet-dhcp" class="mono"># Pair a device with a static IP above to generate dhcp.nix snippets</pre>
+          </div>
+        </details>
       </div>
     </div>
   </div>
@@ -1266,7 +1571,7 @@ _INDEX_HTML = r"""<!doctype html>
     (function () {
       const TOKEN_KEY = "iphone_backup_worker_token";
       const MSG_SESSION_KEY = "iphone_backup_worker_msg_session";
-      const BASE_TITLE = "iPhone Backup Worker";
+      const BASE_TITLE = "iOS Backup Vault";
       const VALID_TABS = ["dashboard", "messages", "restore", "setup", "settings"];
 
       let token = sessionStorage.getItem(TOKEN_KEY) || "";
@@ -1289,10 +1594,12 @@ _INDEX_HTML = r"""<!doctype html>
       let elapsedTimer = null;
       let cancelConfirmTimer = null;
       let lastDevicesData = null;
+      let lastSettingsData = null;
       let lastStatusData = null;
       let lastHistoryJobs = [];
       let lastBusy = null;
       let devicesInFlight = false;
+      let settingsInFlight = false;
       let historyInFlight = false;
       let logInFlight = false;
       let activeJobStartMs = null;
@@ -1472,6 +1779,9 @@ _INDEX_HTML = r"""<!doctype html>
             loadStagedRestores(dev);
           }
           updateRestoreSubmitState();
+        }
+        if (target === "settings" && (!authRequired || token)) {
+          refreshSettings();
         }
         if (options.focusId) {
           setTimeout(() => {
@@ -1987,6 +2297,7 @@ _INDEX_HTML = r"""<!doctype html>
         token = "";
         clearMessagesSession();
         lastDevicesData = null;
+        lastSettingsData = null;
         lastStatusData = null;
         lastHistoryJobs = [];
         lastBusy = null;
@@ -2705,12 +3016,291 @@ _INDEX_HTML = r"""<!doctype html>
         }
       }
 
+      function updateNotifProviderVisibility() {
+        const prov = $("notif-provider").value || "none";
+        $("notif-fields-discord").classList.toggle("hidden", prov !== "discord");
+        $("notif-fields-telegram").classList.toggle("hidden", prov !== "telegram");
+        $("notif-fields-ntfy").classList.toggle("hidden", prov !== "ntfy");
+        $("notif-fields-generic").classList.toggle("hidden", prov !== "generic");
+      }
+
+      function setSecretIndicator(inputId, statusId, clearWrapId, clearCheckboxId, hasSecret, maskedValue, defaultPlaceholder) {
+        const inp = $(inputId);
+        const pill = $(statusId);
+        const wrap = $(clearWrapId);
+        const cb = $(clearCheckboxId);
+        inp.value = "";
+        if (cb) cb.checked = false;
+        if (hasSecret) {
+          pill.textContent = "Saved (" + (maskedValue || "masked") + ")";
+          pill.className = "pill ok";
+          pill.classList.remove("hidden");
+          if (wrap) wrap.classList.remove("hidden");
+          inp.placeholder = "Saved — leave blank to keep or paste new value";
+        } else {
+          pill.className = "pill hidden";
+          pill.textContent = "";
+          if (wrap) wrap.classList.add("hidden");
+          inp.placeholder = defaultPlaceholder;
+        }
+      }
+
+      function renderPerDeviceOverrides(settingsObj) {
+        const container = $("sched-per-device-list");
+        const devs = (lastDevicesData && lastDevicesData.devices) ? lastDevicesData.devices : [];
+        const sched = (settingsObj && settingsObj.scheduler) ? settingsObj.scheduler : {};
+        const overrides = (sched.per_device && typeof sched.per_device === "object") ? sched.per_device : {};
+        if (!devs.length) {
+          container.innerHTML = '<p class="hint" style="margin:0;">Pair a device to configure per-device overrides.</p>';
+          return;
+        }
+        container.innerHTML = "";
+        for (const d of devs) {
+          const ov = overrides[d.name];
+          const hasOv = Boolean(ov && typeof ov === "object");
+          const card = document.createElement("div");
+          card.className = "per-dev-override";
+          card.dataset.device = d.name;
+
+          const toggleLabel = document.createElement("label");
+          toggleLabel.className = "checkbox-row";
+          toggleLabel.style.margin = "0";
+          const toggleCb = document.createElement("input");
+          toggleCb.type = "checkbox";
+          toggleCb.className = "ov-toggle";
+          toggleCb.checked = hasOv;
+          const toggleTxt = document.createElement("span");
+          toggleTxt.innerHTML = "<strong>" + escapeHtml(d.name) + "</strong> — override global schedule";
+          toggleLabel.appendChild(toggleCb);
+          toggleLabel.appendChild(toggleTxt);
+          card.appendChild(toggleLabel);
+
+          const fieldsWrap = document.createElement("div");
+          fieldsWrap.className = "ov-fields" + (hasOv ? "" : " hidden");
+          fieldsWrap.style.marginTop = "0.6rem";
+          const valEnabled = hasOv ? Boolean(ov.enabled) : true;
+          const valInterval = hasOv ? ov.interval_hours : (sched.interval_hours || 24);
+          const valStart = hasOv ? ov.window_start : (sched.window_start || "09:00");
+          const valEnd = hasOv ? ov.window_end : (sched.window_end || "22:30");
+          const valBat = hasOv ? ov.min_battery_percent : (sched.min_battery_percent != null ? sched.min_battery_percent : 20);
+          const valChg = hasOv ? Boolean(ov.require_charging) : Boolean(sched.require_charging);
+
+          fieldsWrap.innerHTML =
+            '<label class="checkbox-row"><input type="checkbox" class="ov-enabled"' + (valEnabled ? " checked" : "") + '><span>Schedule enabled for this device</span></label>' +
+            '<div class="row">' +
+            '<div class="field"><label>Interval (hours)</label><input type="number" class="ov-interval" min="1" max="720" value="' + escapeHtml(String(valInterval)) + '"></div>' +
+            '<div class="field"><label>Window Start</label><input type="time" class="ov-start" value="' + escapeHtml(String(valStart)) + '"></div>' +
+            '<div class="field"><label>Window End</label><input type="time" class="ov-end" value="' + escapeHtml(String(valEnd)) + '"></div>' +
+            '</div>' +
+            '<div class="row" style="align-items:flex-end;">' +
+            '<div class="field" style="margin-bottom:0;max-width:180px;"><label>Min Battery %</label><input type="number" class="ov-bat" min="0" max="100" value="' + escapeHtml(String(valBat)) + '"></div>' +
+            '<label class="checkbox-row" style="margin-bottom:0.35rem;"><input type="checkbox" class="ov-chg"' + (valChg ? " checked" : "") + '><span>Require charging</span></label>' +
+            '</div>';
+
+          toggleCb.addEventListener("change", () => {
+            fieldsWrap.classList.toggle("hidden", !toggleCb.checked);
+          });
+          card.appendChild(fieldsWrap);
+          container.appendChild(card);
+        }
+      }
+
+      function renderSchedulerStatus(schedStatus, settingsObj) {
+        const pill = $("sched-state-pill");
+        const summary = $("sched-status-summary");
+        const list = $("sched-status-list");
+        const st = schedStatus || {};
+        const enabled = Boolean(st.enabled);
+        pill.textContent = enabled ? (st.running ? "Active" : "Enabled") : "Disabled";
+        pill.className = "pill " + (enabled ? "ok" : "");
+        summary.textContent = enabled
+          ? ("Window " + (st.window_start || "09:00") + "\u2013" + (st.window_end || "22:30") + " (" + (st.timezone || "UTC") + ") \u00b7 every " + (st.interval_hours || 24) + "h")
+          : "Built-in scheduler disabled (manual / Pi coordinator mode)";
+
+        const devs = (lastDevicesData && lastDevicesData.devices) ? lastDevicesData.devices : [];
+        const statusDevices = (st.devices && typeof st.devices === "object") ? st.devices : {};
+        const overrides = (settingsObj && settingsObj.scheduler && settingsObj.scheduler.per_device) ? settingsObj.scheduler.per_device : {};
+        const names = Array.from(new Set([
+          ...devs.map((d) => d.name),
+          ...Object.keys(statusDevices),
+        ])).sort();
+        if (!names.length) {
+          list.innerHTML = '<p class="hint" style="margin:0;">No devices paired yet.</p>';
+          return;
+        }
+        list.innerHTML = "";
+        for (const name of names) {
+          const ds = statusDevices[name] || {};
+          const devInfo = devs.find((d) => d.name === name);
+          const ov = overrides[name];
+          const devEnabled = enabled && (!ov || ov.enabled !== false);
+          const intervalH = (ov && ov.interval_hours) ? ov.interval_hours : (st.interval_hours || 24);
+          let nextTxt = devEnabled ? "Ready in next window" : "Disabled";
+          if (devEnabled && ds.failure_backoff_until_iso) {
+            nextTxt = "Failure backoff until " + fmtLocalTime(ds.failure_backoff_until_iso);
+          } else if (devEnabled && ds.next_retry_at_iso) {
+            nextTxt = "Retry at " + fmtLocalTime(ds.next_retry_at_iso);
+          } else if (devEnabled && devInfo && devInfo.last_backup_at) {
+            const nextMs = Date.parse(devInfo.last_backup_at) + Number(intervalH) * 3600 * 1000;
+            if (!Number.isNaN(nextMs)) {
+              nextTxt = nextMs <= Date.now() ? "Due in window" : ("Due " + fmtLocalTime(new Date(nextMs).toISOString()));
+            }
+          }
+
+          const card = document.createElement("div");
+          card.className = "sched-dev-card";
+          const batStr = (ds.last_battery_percent !== null && ds.last_battery_percent !== undefined)
+            ? (String(ds.last_battery_percent) + "%" + (ds.last_is_charging === true ? " (charging)" : (ds.last_is_charging === false ? " (on battery)" : "")))
+            : "Not probed yet";
+          const skipHtml = ds.last_skip_reason
+            ? ('<div style="color:#fcd34d;margin-top:0.25rem;">Skip: ' + escapeHtml(ds.last_skip_reason) + (ds.last_skip_at_iso ? " (" + escapeHtml(fmtLocalTime(ds.last_skip_at_iso)) + ")" : "") + "</div>")
+            : "";
+          const dispHtml = ds.last_dispatched_at_iso
+            ? ('<div class="hint" style="margin:0.2rem 0 0;">Last scheduled run: ' + escapeHtml(fmtLocalTime(ds.last_dispatched_at_iso)) + "</div>")
+            : "";
+          card.innerHTML =
+            '<div class="row-between" style="margin-bottom:0.25rem;"><strong>' + escapeHtml(name) + '</strong>' +
+            '<span class="pill ' + (devEnabled ? "info" : "") + '">' + escapeHtml(nextTxt) + "</span></div>" +
+            '<div class="hint" style="margin:0;">Last battery: ' + escapeHtml(batStr) + "</div>" +
+            skipHtml + dispHtml;
+          list.appendChild(card);
+        }
+      }
+
+      function renderSettings(payload) {
+        if (!payload || !payload.settings) return;
+        lastSettingsData = payload;
+        const settings = payload.settings;
+        const sched = settings.scheduler || {};
+        const notif = settings.notifications || {};
+
+        $("sched-enabled").checked = Boolean(sched.enabled);
+        $("sched-interval").value = String(sched.interval_hours != null ? sched.interval_hours : 24);
+        $("sched-win-start").value = sched.window_start || "09:00";
+        $("sched-win-end").value = sched.window_end || "22:30";
+        $("sched-tz").value = sched.timezone || "America/Los_Angeles";
+        $("sched-passcode-timeout").value = String(sched.passcode_wait_timeout != null ? sched.passcode_wait_timeout : 300);
+        $("sched-battery-guard").checked = sched.battery_guard_enabled !== false;
+        $("sched-min-battery").value = String(sched.min_battery_percent != null ? sched.min_battery_percent : 20);
+        $("sched-require-charging").checked = Boolean(sched.require_charging);
+        renderPerDeviceOverrides(settings);
+        renderSchedulerStatus(payload.scheduler_status, settings);
+
+        const notifEnabled = Boolean(notif.enabled);
+        const provider = notif.provider || "none";
+        const np = $("notif-state-pill");
+        np.textContent = notifEnabled && provider !== "none" ? ("Active (" + provider + ")") : "Disabled";
+        np.className = "pill " + (notifEnabled && provider !== "none" ? "ok" : "");
+
+        $("notif-enabled").checked = notifEnabled;
+        $("notif-provider").value = provider;
+        $("notif-overdue-days").value = String(notif.overdue_days != null ? notif.overdue_days : 7);
+        $("notif-telegram-chat-id").value = notif.telegram_chat_id || "";
+
+        const evs = notif.events || {};
+        $("notif-ev-success").checked = evs.success !== false;
+        $("notif-ev-failure").checked = evs.failure !== false;
+        $("notif-ev-pairing").checked = evs.pairing_expired !== false;
+        $("notif-ev-overdue").checked = evs.overdue !== false;
+
+        setSecretIndicator("notif-discord-url", "notif-discord-url-status", "notif-clear-discord-wrap", "notif-clear-discord-url", Boolean(notif.has_discord_webhook_url), notif.discord_webhook_url, "https://discord.com/api/webhooks/...");
+        setSecretIndicator("notif-telegram-token", "notif-telegram-token-status", "notif-clear-telegram-wrap", "notif-clear-telegram-token", Boolean(notif.has_telegram_bot_token), notif.telegram_bot_token, "123456789:ABC...");
+        setSecretIndicator("notif-ntfy-url", "notif-ntfy-url-status", "notif-clear-ntfy-url-wrap", "notif-clear-ntfy-url", Boolean(notif.has_ntfy_url), notif.ntfy_url, "https://ntfy.sh/my-ios-backup-topic");
+        setSecretIndicator("notif-ntfy-token", "notif-ntfy-token-status", "notif-clear-ntfy-token-wrap", "notif-clear-ntfy-token", Boolean(notif.has_ntfy_token), notif.ntfy_token, "Optional Bearer token");
+        setSecretIndicator("notif-generic-url", "notif-generic-url-status", "notif-clear-generic-url-wrap", "notif-clear-generic-url", Boolean(notif.has_generic_webhook_url), notif.generic_webhook_url, "https://hooks.example.com/ios-backup");
+        setSecretIndicator("notif-generic-secret", "notif-generic-secret-status", "notif-clear-generic-secret-wrap", "notif-clear-generic-secret", Boolean(notif.has_generic_webhook_secret), notif.generic_webhook_secret, "Adds X-Webhook-Signature header");
+        updateNotifProviderVisibility();
+      }
+
+      async function refreshSettings() {
+        if ((authRequired && !token) || settingsInFlight) return;
+        settingsInFlight = true;
+        try {
+          const res = await api("GET", "/api/settings");
+          renderSettings(res);
+        } catch (_) {
+        } finally {
+          settingsInFlight = false;
+        }
+      }
+
+      function buildSchedulerPayload() {
+        const perDevice = {};
+        for (const card of document.querySelectorAll("#sched-per-device-list .per-dev-override")) {
+          const devName = card.dataset.device;
+          const ovToggle = card.querySelector(".ov-toggle");
+          if (!devName || !ovToggle || !ovToggle.checked) continue;
+          perDevice[devName] = {
+            enabled: Boolean(card.querySelector(".ov-enabled").checked),
+            interval_hours: parseInt(card.querySelector(".ov-interval").value, 10) || 24,
+            window_start: card.querySelector(".ov-start").value || "09:00",
+            window_end: card.querySelector(".ov-end").value || "22:30",
+            min_battery_percent: parseInt(card.querySelector(".ov-bat").value, 10) || 0,
+            require_charging: Boolean(card.querySelector(".ov-chg").checked),
+          };
+        }
+        return {
+          scheduler: {
+            enabled: Boolean($("sched-enabled").checked),
+            interval_hours: parseInt($("sched-interval").value, 10) || 24,
+            window_start: $("sched-win-start").value || "09:00",
+            window_end: $("sched-win-end").value || "22:30",
+            timezone: $("sched-tz").value.trim() || "America/Los_Angeles",
+            passcode_wait_timeout: parseInt($("sched-passcode-timeout").value, 10) || 300,
+            battery_guard_enabled: Boolean($("sched-battery-guard").checked),
+            min_battery_percent: parseInt($("sched-min-battery").value, 10) || 0,
+            require_charging: Boolean($("sched-require-charging").checked),
+            per_device: perDevice,
+          },
+        };
+      }
+
+      function buildNotificationsPayload() {
+        const notif = {
+          enabled: Boolean($("notif-enabled").checked),
+          provider: $("notif-provider").value || "none",
+          telegram_chat_id: $("notif-telegram-chat-id").value.trim(),
+          overdue_days: parseFloat($("notif-overdue-days").value) || 7,
+          events: {
+            success: Boolean($("notif-ev-success").checked),
+            failure: Boolean($("notif-ev-failure").checked),
+            pairing_expired: Boolean($("notif-ev-pairing").checked),
+            overdue: Boolean($("notif-ev-overdue").checked),
+          },
+        };
+        const secretSpecs = [
+          ["discord_webhook_url", "notif-discord-url", "notif-clear-discord-url"],
+          ["telegram_bot_token", "notif-telegram-token", "notif-clear-telegram-token"],
+          ["ntfy_url", "notif-ntfy-url", "notif-clear-ntfy-url"],
+          ["ntfy_token", "notif-ntfy-token", "notif-clear-ntfy-token"],
+          ["generic_webhook_url", "notif-generic-url", "notif-clear-generic-url"],
+          ["generic_webhook_secret", "notif-generic-secret", "notif-clear-generic-secret"],
+        ];
+        for (const [key, inpId, clrId] of secretSpecs) {
+          const val = $(inpId).value.trim();
+          const clr = Boolean($(clrId).checked);
+          if (clr) {
+            notif[key] = "";
+            notif["clear_" + key] = true;
+          } else if (val) {
+            notif[key] = val;
+          }
+        }
+        return { notifications: notif };
+      }
+
       async function refreshDevices() {
         if ((authRequired && !token) || devicesInFlight) return;
         devicesInFlight = true;
         try {
           const devs = await api("GET", "/api/devices");
           renderDevices(devs, Boolean(lastBusy));
+          if (lastSettingsData) {
+            if (!$("sched-per-device-list").contains(document.activeElement)) {
+              renderPerDeviceOverrides(lastSettingsData.settings);
+            }
+            renderSchedulerStatus(lastSettingsData.scheduler_status, lastSettingsData.settings);
+          }
           if (pendingSizeTimer) { clearTimeout(pendingSizeTimer); pendingSizeTimer = null; }
           if (!lastBusy && Array.isArray(devs.devices) && devs.devices.some((d) => d.size_pending)) {
             pendingSizeTimer = setTimeout(refreshDevices, 4000);
@@ -2743,6 +3333,7 @@ _INDEX_HTML = r"""<!doctype html>
           if (wasBusy === true && !lastBusy) {
             refreshDevices();
             refreshHistory();
+            refreshSettings();
             if ($("live-log-details").open) fetchJobLog();
             if (currentTab === "restore" && $("restore-device").value) {
               loadStagedRestores($("restore-device").value);
@@ -2758,6 +3349,7 @@ _INDEX_HTML = r"""<!doctype html>
         if (authRequired && !token) return;
         refreshDevices();
         refreshHistory();
+        refreshSettings();
         if ($("live-log-details").open) fetchJobLog();
         await pollStatus();
       }
@@ -2829,6 +3421,52 @@ _INDEX_HTML = r"""<!doctype html>
       });
       $("copy-dhcp-btn").addEventListener("click", () => {
         copyText($("snippet-dhcp").textContent || "", $("copy-dhcp-btn"), "Copied \u2713");
+      });
+
+      $("notif-provider").addEventListener("change", updateNotifProviderVisibility);
+      $("sched-refresh-btn").addEventListener("click", () => refreshSettings());
+
+      $("scheduler-form").addEventListener("submit", async (ev) => {
+        ev.preventDefault();
+        const btn = $("sched-save-btn");
+        btn.disabled = true;
+        try {
+          const res = await api("POST", "/api/settings", buildSchedulerPayload());
+          renderSettings(res);
+          showToast("Saved scheduler & battery guard settings.", "ok");
+        } catch (e) {
+          showToast(e.message, "err");
+        } finally {
+          btn.disabled = false;
+        }
+      });
+
+      $("notif-form").addEventListener("submit", async (ev) => {
+        ev.preventDefault();
+        const btn = $("notif-save-btn");
+        btn.disabled = true;
+        try {
+          const res = await api("POST", "/api/settings", buildNotificationsPayload());
+          renderSettings(res);
+          showToast("Saved notification settings.", "ok");
+        } catch (e) {
+          showToast(e.message, "err");
+        } finally {
+          btn.disabled = false;
+        }
+      });
+
+      $("notif-test-btn").addEventListener("click", async () => {
+        const btn = $("notif-test-btn");
+        btn.disabled = true;
+        try {
+          const res = await api("POST", "/api/notifications/test", buildNotificationsPayload());
+          showToast("Sent test notification via " + (res.provider || "webhook") + ".", "ok");
+        } catch (e) {
+          showToast(e.message, "err");
+        } finally {
+          btn.disabled = false;
+        }
       });
 
       $("restic-replace-btn").addEventListener("click", () => {

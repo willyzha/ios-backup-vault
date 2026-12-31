@@ -30,10 +30,21 @@ from iphone_backup_worker.config import (
     WorkerConfig,
     clamp_passcode_wait_timeout,
     cleanup_legacy_plaintext,
+    load_settings,
+    merge_settings_update,
+    redact_settings,
+    save_settings,
     validate_device_name,
 )
 from iphone_backup_worker.inhibit import SleepInhibitManager
+from iphone_backup_worker.notifications import (
+    NotificationDispatcher,
+    NotificationError,
+    collect_secrets,
+    sanitize_error_message,
+)
 from iphone_backup_worker.runner import BackupRunner, JobResult, make_job_id, utc_now_iso
+from iphone_backup_worker.scheduler import BackupScheduler
 from iphone_backup_worker.webui import render_index_html
 
 _T = TypeVar("_T")
@@ -44,6 +55,28 @@ _MAX_BODY_BYTES = 65536
 _MAX_HISTORY_ENTRIES = 20
 _MAX_JOB_LOG_LINES = 80
 _TAILSCALE_CGNAT = ipaddress.ip_network("100.64.0.0/10")
+
+_ASSET_ROUTES: dict[str, tuple[str, str]] = {
+    "/favicon.ico": ("favicon.ico", "image/x-icon"),
+    "/favicon.svg": ("icon.svg", "image/svg+xml; charset=utf-8"),
+    "/apple-touch-icon.png": ("apple-touch-icon.png", "image/png"),
+    "/assets/icon.png": ("icon.png", "image/png"),
+}
+
+
+def _load_asset_bytes(filename: str) -> bytes | None:
+    clean = Path(filename).name
+    if not clean or clean != filename:
+        return None
+    pkg_root = Path(__file__).resolve().parent
+    for candidate in (pkg_root / "assets" / clean, pkg_root.parent / "assets" / clean):
+        if candidate.is_file():
+            try:
+                return candidate.read_bytes()
+            except OSError as exc:
+                logger.warning("Failed reading asset %s: %s", candidate, exc)
+                return None
+    return None
 
 
 def _load_history(path: Path) -> list[dict[str, Any]]:
@@ -109,6 +142,7 @@ class JobManager:
         config: WorkerConfig,
         runner: BackupRunner | None = None,
         inhibit_manager: SleepInhibitManager | None = None,
+        on_job_finished: Callable[[JobResult, str], None] | None = None,
     ) -> None:
         self.config = config
         self.runner = runner or BackupRunner(config)
@@ -118,6 +152,8 @@ class JobManager:
             ttl_seconds=config.inhibit_ttl_seconds,
             refresh_seconds=config.inhibit_refresh_seconds,
         )
+        self._on_job_finished = on_job_finished
+        self._server_job_hook: Callable[[JobResult, str], None] | None = None
 
         self._lock = threading.Lock()
         self._current_job: JobResult | None = None
@@ -130,6 +166,30 @@ class JobManager:
         self._history: list[dict[str, Any]] = _load_history(config.history_json_path)
         self._job_logs: deque[dict[str, str]] = deque(maxlen=_MAX_JOB_LOG_LINES)
         self._job_log_id: str | None = None
+
+    def set_server_job_hook(
+        self,
+        hook: Callable[[JobResult, str], None] | None,
+    ) -> None:
+        with self._lock:
+            self._server_job_hook = hook
+
+    def _invoke_job_finished(self, result: JobResult | None, job_type: str) -> None:
+        if result is None:
+            return
+        with self._lock:
+            callbacks = (self._on_job_finished, self._server_job_hook)
+        for cb in callbacks:
+            if cb is None:
+                continue
+            try:
+                cb(result, job_type)
+            except Exception:
+                logger.exception(
+                    "Unhandled error in job_finished callback for %s (%s)",
+                    result.job_id,
+                    job_type,
+                )
 
     def current_device_name(self) -> str | None:
         with self._lock:
@@ -451,6 +511,7 @@ class JobManager:
                     job_id,
                     file_lock,
                     False,
+                    "stage",
                     lambda: restore.stage_snapshot_for_finder(
                         config=self.config,
                         device=device,
@@ -564,6 +625,7 @@ class JobManager:
                     job_id,
                     file_lock,
                     False,
+                    "restore",
                     lambda: restore.run_usb_restore_job(
                         config=self.config,
                         device=device,
@@ -594,6 +656,7 @@ class JobManager:
         job_id: str,
         file_lock: JobFileLock,
         update_size_cache: bool,
+        job_type: str,
         fn: Callable[[], JobResult],
     ) -> None:
         result: JobResult | None = None
@@ -668,6 +731,7 @@ class JobManager:
                                 self.config.history_json_path,
                                 exc,
                             )
+                    self._invoke_job_finished(result, job_type)
 
     def _update_stage(self, job_id: str, stage: str) -> None:
         stage_defaults = {
@@ -832,6 +896,7 @@ class JobManager:
                                 self.config.history_json_path,
                                 exc,
                             )
+                    self._invoke_job_finished(result, "export" if export_only else "backup")
 
     def cancel_active_job(self) -> tuple[int, dict[str, Any]]:
         with self._lock:
@@ -853,7 +918,7 @@ class JobManager:
 
 
 class WorkerHTTPServer(ThreadingHTTPServer):
-    """ThreadingHTTPServer holding WorkerConfig, JobManager, and MessageSessionManager."""
+    """ThreadingHTTPServer holding WorkerConfig, JobManager, and background services."""
 
     allow_reuse_address = True
     daemon_threads = True
@@ -864,10 +929,31 @@ class WorkerHTTPServer(ThreadingHTTPServer):
         config: WorkerConfig,
         manager: JobManager,
         message_sessions: messages.MessageSessionManager | None = None,
+        dispatcher: NotificationDispatcher | None = None,
+        scheduler: BackupScheduler | None = None,
     ) -> None:
         self.config = config
         self.manager = manager
         self.message_sessions = message_sessions or messages.MessageSessionManager()
+        self.dispatcher = dispatcher or NotificationDispatcher(config)
+        self.scheduler = scheduler or BackupScheduler(
+            config,
+            manager,
+            dispatcher=self.dispatcher,
+        )
+
+        def _on_server_job_finished(result: JobResult, job_type: str) -> None:
+            try:
+                self.scheduler.on_job_finished(result, job_type=job_type)
+            except Exception:
+                logger.exception("Scheduler on_job_finished failed for %s", result.job_id)
+            try:
+                self.dispatcher.notify_job_result(result, job_type=job_type)
+            except Exception:
+                logger.exception("Dispatcher notify_job_result failed for %s", result.job_id)
+
+        if hasattr(self.manager, "set_server_job_hook"):
+            self.manager.set_server_job_hook(_on_server_job_finished)
         super().__init__(server_address, WorkerRequestHandler)
 
 
@@ -879,6 +965,22 @@ class WorkerRequestHandler(BaseHTTPRequestHandler):
 
     def log_message(self, format: str, *args: object) -> None:
         logger.info("%s - %s", self.address_string(), format % args)
+
+    def _send_cached_asset(self, filename: str, content_type: str) -> None:
+        data = _load_asset_bytes(filename)
+        if data is None:
+            self._send_json(HTTPStatus.NOT_FOUND, {"error": "not_found"})
+            return
+        try:
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Cache-Control", "public, max-age=86400")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(data)
+        except BrokenPipeError:
+            pass
 
     def _send_html(self, status: int, html: str) -> None:
         body = html.encode("utf-8")
@@ -1038,10 +1140,38 @@ class WorkerRequestHandler(BaseHTTPRequestHandler):
             raise InvalidRequestError("JSON body must be an object")
         return data
 
+    def _read_optional_json_body(self) -> dict[str, Any] | None:
+        raw_len = self.headers.get("Content-Length")
+        if raw_len is None:
+            return None
+        try:
+            length = int(raw_len)
+        except ValueError as exc:
+            raise InvalidRequestError("Invalid Content-Length header") from exc
+        if length == 0:
+            return None
+        if length < 0 or length > _MAX_BODY_BYTES:
+            raise InvalidRequestError("Request body length out of bounds")
+        raw = self.rfile.read(length)
+        if not raw.strip():
+            return None
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise InvalidRequestError(f"Malformed JSON: {exc}") from exc
+        if not isinstance(data, dict):
+            raise InvalidRequestError("JSON body must be an object")
+        return data
+
     def do_GET(self) -> None:
         parsed = urlparse(self.path)
         path = parsed.path
         qs = parse_qs(parsed.query)
+        if path in _ASSET_ROUTES:
+            filename, content_type = _ASSET_ROUTES[path]
+            self._send_cached_asset(filename, content_type)
+            return
+
         if path in ("/", "/index.html"):
             self._send_html(HTTPStatus.OK, render_index_html())
             return
@@ -1054,6 +1184,26 @@ class WorkerRequestHandler(BaseHTTPRequestHandler):
             self._send_json(
                 HTTPStatus.OK,
                 {"auth_required": not self._is_local_bypass_allowed()},
+            )
+            return
+
+        if path == "/api/settings":
+            if not self._require_bearer_auth():
+                return
+            try:
+                current = load_settings(self.server.config)
+            except ConfigError as exc:
+                self._send_json(
+                    HTTPStatus.INTERNAL_SERVER_ERROR,
+                    {"error": "config_error", "message": sanitize_error_message(str(exc))},
+                )
+                return
+            self._send_json(
+                HTTPStatus.OK,
+                {
+                    "settings": redact_settings(current),
+                    "scheduler_status": self.server.scheduler.get_status(),
+                },
             )
             return
 
@@ -1710,6 +1860,90 @@ class WorkerRequestHandler(BaseHTTPRequestHandler):
                 },
             )
 
+    def _handle_save_settings(self) -> None:
+        existing_secrets: list[str] = []
+        try:
+            existing = load_settings(self.server.config)
+            existing_secrets = collect_secrets(existing)
+        except ConfigError as exc:
+            self._send_json(
+                HTTPStatus.INTERNAL_SERVER_ERROR,
+                {"error": "config_error", "message": sanitize_error_message(str(exc))},
+            )
+            return
+
+        body: dict[str, Any] | None = None
+        try:
+            body = self._read_json_body()
+            merged = merge_settings_update(existing, body)
+            saved = save_settings(self.server.config, merged)
+            self.server.scheduler.reload_settings()
+            self._send_json(
+                HTTPStatus.OK,
+                {
+                    "status": "saved",
+                    "settings": redact_settings(saved),
+                    "scheduler_status": self.server.scheduler.get_status(),
+                },
+            )
+        except (InvalidRequestError, ValueError) as exc:
+            all_secrets = list(existing_secrets)
+            if isinstance(body, dict):
+                all_secrets.extend(collect_secrets(body))
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {
+                    "error": "invalid_settings",
+                    "message": sanitize_error_message(str(exc), all_secrets),
+                },
+            )
+        except ConfigError as exc:
+            self._send_json(
+                HTTPStatus.INTERNAL_SERVER_ERROR,
+                {
+                    "error": "config_error",
+                    "message": sanitize_error_message(str(exc), existing_secrets),
+                },
+            )
+
+    def _handle_test_notification(self) -> None:
+        body: dict[str, Any] | None = None
+        try:
+            body = self._read_optional_json_body()
+            result = self.server.dispatcher.send_test(settings_override=body)
+            self._send_json(HTTPStatus.OK, result)
+        except InvalidRequestError as exc:
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"error": "invalid_request", "message": sanitize_error_message(str(exc))},
+            )
+        except NotificationError as exc:
+            extra_secrets: list[str] = []
+            if isinstance(body, dict):
+                extra_secrets.extend(collect_secrets(body))
+                extra_secrets.extend(collect_secrets({"notifications": body}))
+            self._send_json(
+                HTTPStatus.UNPROCESSABLE_ENTITY,
+                {
+                    "error": "notification_failed",
+                    "message": sanitize_error_message(str(exc), extra_secrets),
+                },
+            )
+        except ConfigError as exc:
+            self._send_json(
+                HTTPStatus.INTERNAL_SERVER_ERROR,
+                {"error": "config_error", "message": sanitize_error_message(str(exc))},
+            )
+
+    def do_PUT(self) -> None:
+        path = self.path.split("?", 1)[0]
+        if path != "/api/settings":
+            self._send_json(HTTPStatus.NOT_FOUND, {"error": "not_found"})
+            return
+        if not self._require_bearer_auth():
+            return
+        self._handle_save_settings()
+
     def do_POST(self) -> None:
         path = self.path.split("?", 1)[0]
 
@@ -1732,12 +1966,22 @@ class WorkerRequestHandler(BaseHTTPRequestHandler):
             "/api/messages/lock",
             "/api/messages/export-zip",
             "/api/restore",
+            "/api/settings",
+            "/api/notifications/test",
         )
         if path not in known_posts:
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "not_found"})
             return
 
         if not self._require_bearer_auth():
+            return
+
+        if path == "/api/settings":
+            self._handle_save_settings()
+            return
+
+        if path == "/api/notifications/test":
+            self._handle_test_notification()
             return
 
         if path == "/cancel":
@@ -1839,6 +2083,8 @@ def create_server(
     host: str | None = None,
     port: int | None = None,
     manager: JobManager | None = None,
+    dispatcher: NotificationDispatcher | None = None,
+    scheduler: BackupScheduler | None = None,
 ) -> WorkerHTTPServer:
     """Create configured WorkerHTTPServer without starting its loop."""
     if not config.worker_auth_token:
@@ -1848,7 +2094,13 @@ def create_server(
     bind_host = host if host is not None else config.worker_host
     bind_port = port if port is not None else config.worker_port
     job_manager = manager or JobManager(config)
-    return WorkerHTTPServer((bind_host, bind_port), config, job_manager)
+    return WorkerHTTPServer(
+        (bind_host, bind_port),
+        config,
+        job_manager,
+        dispatcher=dispatcher,
+        scheduler=scheduler,
+    )
 
 
 def run_server(
@@ -1875,10 +2127,12 @@ def run_server(
     prev_sigint = signal.signal(signal.SIGINT, _handle_signal)
     prev_sigterm = signal.signal(signal.SIGTERM, _handle_signal)
 
+    server.scheduler.start()
     logger.info("Listening on %s:%s", server.server_address[0], server.server_address[1])
     try:
         server.serve_forever()
     finally:
+        server.scheduler.stop()
         server.message_sessions.close_all()
         server.manager.shutdown()
         server.server_close()

@@ -9,8 +9,9 @@ RUN cargo install --locked imessage-exporter --version 5.0.1
 
 FROM python:3.12-slim-bookworm
 
-LABEL org.opencontainers.image.source="https://github.com/willyzha/iphone-backup-worker"
-LABEL org.opencontainers.image.description="Automated encrypted iPhone/iPad backup, iMessage HTML archive, and restic worker"
+LABEL org.opencontainers.image.title="iOS Backup Vault"
+LABEL org.opencontainers.image.source="https://github.com/willyzha/ios-backup-vault"
+LABEL org.opencontainers.image.description="Automated encrypted iPhone/iPad backup, zero-stored-password Messages viewer, and restic archival vault"
 LABEL org.opencontainers.image.licenses="MIT"
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -29,6 +30,7 @@ COPY --from=builder /usr/local/cargo/bin/imessage-exporter /usr/local/bin/imessa
 WORKDIR /app
 
 COPY pyproject.toml README.md ./
+COPY assets/ ./assets/
 COPY iphone_backup_worker/ ./iphone_backup_worker/
 
 RUN pip install --no-cache-dir .

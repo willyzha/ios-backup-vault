@@ -1,4 +1,4 @@
-"""Command-line interface for iphone-backup-worker."""
+"""Command-line interface for iOS Backup Vault (ios-backup-vault)."""
 
 from __future__ import annotations
 
@@ -224,7 +224,7 @@ def _cmd_pair(args: argparse.Namespace, config: WorkerConfig) -> int:
     if not config.restic_password_file.is_file():
         print(
             f"Reminder: initialize restic password file at {config.restic_password_file} "
-            "(chmod 0600) or run `iphone-backup enable-encryption --name "
+            "(chmod 0600) or run `ios-backup-vault enable-encryption --name "
             f"{name}`."
         )
     return 0
@@ -303,7 +303,7 @@ def _cmd_usb_backup(args: argparse.Namespace, config: WorkerConfig) -> int:
     device = config.devices.get(name)
     if device is None:
         print(
-            f"ERROR: Unknown device '{name}'. Run `iphone-backup pair --name {name}` "
+            f"ERROR: Unknown device '{name}'. Run `ios-backup-vault pair --name {name}` "
             "or set DEVICES / /config/devices.json.",
             file=sys.stderr,
         )
@@ -457,8 +457,11 @@ def _cmd_change_restic_password(args: argparse.Namespace, config: WorkerConfig) 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="iphone-backup",
-        description="Automated encrypted iPhone/iPad backup worker and onboarding CLI",
+        prog="ios-backup-vault",
+        description=(
+            "iOS Backup Vault — automated encrypted iPhone/iPad backup, "
+            "Messages viewer, and restic vault CLI"
+        ),
     )
     parser.add_argument("-v", "--verbose", action="store_true", help="Enable debug logging")
     subparsers = parser.add_subparsers(dest="command", required=True)
