@@ -10,23 +10,7 @@ Self-hosted, zero-stored-password encrypted iPhone/iPad backup, ephemeral native
 
 ---
 
-## Feature Comparison
-
-| Capability | **iOS Backup Vault** | `razeencheng/iosbackup` | **iMazing** | **iCloud** |
-| :--- | :---: | :---: | :---: | :---: |
-| **Zero-stored-password security** (iOS backup password never saved on disk) | ✅ Yes | ❌ Password saved/env | ⚠️ Keychain / local | ☁️ Apple-managed |
-| **Wi-Fi RemotePairing (iOS 17+)** over job-scoped tunnels | ✅ Yes | ⚠️ Legacy lockdown | ✅ Yes | ✅ Cloud |
-| **Ephemeral Messages viewer & search** (`0700` auto-lock + HEIC→JPEG) | ✅ Built-in Web UI | ⚠️ Unencrypted file browser only | ✅ Desktop app | ❌ No archive view |
-| **Deduplicated Restic snapshot time-travel** | ✅ Built-in | ❌ No | ⚠️ Time Machine / disk | ❌ Latest only |
-| **Guided USB Full & Selective Restore** (Messages / Contacts / Call History) | ✅ Built-in Web UI | ⚠️ Experimental (disabled by default) | ✅ Desktop app | ⚠️ Full restore only |
-| **Automated Scheduler + Battery / Charging Guard** | ✅ Built-in (opt-in) | ✅ Built-in | ✅ Wi-Fi schedule | ✅ Charging + Wi-Fi |
-| **Webhook Notifications** (Discord, Telegram, Ntfy, Generic JSON) | ✅ Built-in | ✅ Built-in | ⚠️ Email / desktop | ❌ No |
-| **Self-hosted Docker / Linux / NAS / Unraid** | ✅ Host Docker + Web UI | ✅ Docker | ❌ macOS / Windows only | ❌ Proprietary cloud |
-| **License & Cost** | **MIT (Free)** | AGPL-3.0 (Free) | Paid per-device | Monthly subscription |
-
----
-
-## Core Capabilities
+## Key Features
 
 - **Zero-stored-password security model**: iOS backup encryption passwords are **never** written to disk, and unencrypted `imessage-archive/` folders are not left behind after backups. On startup, the server cleans up any legacy `/config/secrets/*.pass` files (always preserving `/config/secrets/restic.pass`) and legacy `<device>/imessage-archive*` directories.
 - **Job-scoped encrypted iOS backups**: Uses `pymobiledevice3 backup2` over USB or Wi-Fi RemotePairing tunnels (torn down cleanly after every job so NAS/server sleep-resume leaves no stale sockets).

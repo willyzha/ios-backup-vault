@@ -1412,16 +1412,7 @@ def test_bypass_local_auth_from_env() -> None:
         config.WorkerConfig.from_env({"BYPASS_LOCAL_AUTH": "maybe"})
 
 
-def test_webui_embedded_javascript_has_valid_string_escapes(tmp_path: Path) -> None:
-    html = webui.render_index_html()
-    match = re.search(r"<script>(.*?)</script>", html, re.S)
-    assert match is not None
-    script = match.group(1)
-
-    assert r"\n# Run on both 192.168.1.12 and 192.168.1.11:\n" in script
-    assert r'{\n    name = "' in script
-    assert r'}).join("\n");' in script
-
+def _assert_valid_js_string_escapes(script: str, label: str) -> None:
     i = 0
     n = len(script)
     line = 1
@@ -1435,7 +1426,7 @@ def test_webui_embedded_javascript_has_valid_string_escapes(tmp_path: Path) -> N
             continue
         if ch == "/" and i + 1 < n and script[i + 1] == "*":
             end = script.find("*/", i + 2)
-            assert end != -1, f"Unterminated block comment at line {line}"
+            assert end != -1, f"[{label}] Unterminated block comment at line {line}"
             line += script.count("\n", i, end + 2)
             i = end + 2
             continue
@@ -1444,7 +1435,9 @@ def test_webui_embedded_javascript_has_valid_string_escapes(tmp_path: Path) -> N
             in_char_class = False
             while i < n:
                 rch = script[i]
-                assert rch not in ("\n", "\r"), f"Unterminated regex literal at line {line}"
+                assert rch not in ("\n", "\r"), (
+                    f"[{label}] Unterminated regex literal at line {line}"
+                )
                 if rch == "\\":
                     i += 2
                     continue
@@ -1457,7 +1450,7 @@ def test_webui_embedded_javascript_has_valid_string_escapes(tmp_path: Path) -> N
                     break
                 i += 1
             else:
-                pytest.fail(f"Unterminated regex literal at line {line}")
+                pytest.fail(f"[{label}] Unterminated regex literal at line {line}")
             prev_sig = "/"
             continue
         if ch in ("'", '"'):
@@ -1470,13 +1463,15 @@ def test_webui_embedded_javascript_has_valid_string_escapes(tmp_path: Path) -> N
                     i += 2
                     continue
                 if sch in ("\n", "\r"):
-                    pytest.fail(f"Raw newline inside {quote} string starting at line {start_line}")
+                    pytest.fail(
+                        f"[{label}] Raw newline inside {quote} string starting at line {start_line}"
+                    )
                 if sch == quote:
                     i += 1
                     break
                 i += 1
             else:
-                pytest.fail(f"Unterminated {quote} string starting at line {start_line}")
+                pytest.fail(f"[{label}] Unterminated {quote} string starting at line {start_line}")
             prev_sig = quote
             continue
         if ch == "`":
@@ -1496,7 +1491,9 @@ def test_webui_embedded_javascript_has_valid_string_escapes(tmp_path: Path) -> N
                     break
                 i += 1
             else:
-                pytest.fail(f"Unterminated template literal starting at line {start_line}")
+                pytest.fail(
+                    f"[{label}] Unterminated template literal starting at line {start_line}"
+                )
             prev_sig = "`"
             continue
         if ch == "\n":
@@ -1506,15 +1503,28 @@ def test_webui_embedded_javascript_has_valid_string_escapes(tmp_path: Path) -> N
             prev_sig = ch
         i += 1
 
-    if shutil.which("node") is not None:
-        js_file = tmp_path / "webui.js"
-        js_file.write_text(script, encoding="utf-8")
-        subprocess.run(
-            ["node", "--check", str(js_file)],
-            check=True,
-            capture_output=True,
-            text=True,
-        )
+
+def test_webui_embedded_javascript_has_valid_string_escapes(tmp_path: Path) -> None:
+    html = webui.render_index_html()
+    scripts = re.findall(r"<script\b[^>]*>(.*?)</script>", html, re.S)
+    assert len(scripts) >= 2
+    combined_script = "\n".join(scripts)
+
+    assert r"\n# Run on both 192.168.1.12 and 192.168.1.11:\n" in combined_script
+    assert r'{\n    name = "' in combined_script
+    assert r'}).join("\n");' in combined_script
+
+    for idx, script in enumerate(scripts):
+        _assert_valid_js_string_escapes(script, f"script[{idx}]")
+        if shutil.which("node") is not None:
+            js_file = tmp_path / f"webui_{idx}.js"
+            js_file.write_text(script, encoding="utf-8")
+            subprocess.run(
+                ["node", "--check", str(js_file)],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
 
 
 def test_list_usb_devices_python_api_and_locked_device_fallback(
@@ -3042,13 +3052,28 @@ def test_webui_branding_invariants_forms_and_offline_safety() -> None:
     # Every form containing a password input has a hidden .sr-only autocomplete="username" input
     forms = re.findall(r"<form\b[^>]*>.*?</form>", html, re.DOTALL)
     pw_forms = [f for f in forms if 'type="password"' in f]
-    assert len(pw_forms) >= 5
+    assert len(pw_forms) == 6
     for form_html in pw_forms:
         assert 'autocomplete="username"' in form_html
         assert 'class="sr-only"' in form_html
-    notif_form_match = re.search(r'<form id="notif-form".*?</form>', html, re.DOTALL)
-    assert notif_form_match is not None
-    assert 'autocomplete="username"' in notif_form_match.group(0)
+    for expected_form_id in (
+        "auth-form",
+        "msg-unlock-form",
+        "restore-form",
+        "enc-form",
+        "restic-form",
+        "notif-form",
+    ):
+        form_match = re.search(rf'<form id="{expected_form_id}".*?</form>', html, re.DOTALL)
+        assert form_match is not None, f"Missing password form #{expected_form_id}"
+        assert 'autocomplete="username"' in form_match.group(0)
+
+    # Light/Dark themes, FOUC-free theme init, header toggle, and auth-hidden nav invariants
+    assert '[data-theme="light"]' in html
+    assert '[data-theme="dark"]' in html
+    assert '<script id="theme-init">' in html
+    assert 'id="theme-toggle-btn"' in html
+    assert re.search(r'<nav id="main-nav" class="tabs hidden"', html) is not None
 
 
 def test_settings_persistence_permissions_and_cleanup_preservation(tmp_path: Path) -> None:
@@ -3784,3 +3809,259 @@ def test_notification_default_http_post_supports_url_userinfo(tmp_path: Path) ->
         cap_srv.shutdown()
         cap_srv.server_close()
         cap_thread.join(timeout=2.0)
+
+
+def test_webui_mobile_topbar_no_overlap_with_inhibit_and_lock(tmp_path: Path) -> None:
+    """Regression: 390x844 mobile topbar brand and action pills must never overlap."""
+    chrome = shutil.which("google-chrome")
+    if chrome is None:
+        pytest.skip("google-chrome not installed")
+
+    import base64
+    import os
+    import socket
+    import struct
+    import time
+    import urllib.request
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    class _Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_args: object) -> None:
+            return
+
+        def _send_json(self, code: int, obj: object) -> None:
+            body = json.dumps(obj).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self) -> None:
+            path = self.path.split("?")[0]
+            if path in ("/", "/index.html"):
+                body = webui.render_index_html().encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            elif path == "/health":
+                self._send_json(200, {"status": "ok"})
+            elif path == "/api/auth-info":
+                self._send_json(200, {"auth_required": False})
+            elif path == "/status":
+                self._send_json(
+                    200,
+                    {
+                        "state": "busy",
+                        "busy": True,
+                        "inhibit_active": True,
+                        "configured_devices": ["willy-iphone"],
+                        "current_job": {
+                            "job_id": "job-1",
+                            "device": "willy-iphone",
+                            "status": "running",
+                            "stage": "backup",
+                            "started_at": "2026-12-31T00:00:00Z",
+                            "duration_seconds": 60,
+                            "progress_percent": 50,
+                            "progress_detail": "Transferring",
+                        },
+                        "last_job": None,
+                    },
+                )
+            elif path == "/api/devices":
+                self._send_json(200, {"restic_password_configured": True, "devices": []})
+            elif path == "/api/history":
+                self._send_json(200, {"jobs": []})
+            elif path == "/api/settings":
+                self._send_json(
+                    200,
+                    {
+                        "settings": {"scheduler": {}, "notifications": {}},
+                        "scheduler_status": {"enabled": False, "devices": {}},
+                    },
+                )
+            else:
+                self._send_json(404, {"error": "not_found"})
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    srv_port = srv.server_address[1]
+    srv_thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    srv_thread.start()
+
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        cdp_port = s.getsockname()[1]
+
+    chrome_dir = tmp_path / "chrome_profile"
+    chrome_dir.mkdir()
+    proc = subprocess.Popen(
+        [
+            chrome,
+            "--headless=new",
+            "--no-sandbox",
+            "--disable-gpu",
+            f"--remote-debugging-port={cdp_port}",
+            f"--user-data-dir={chrome_dir}",
+            "--window-size=390,844",
+            "about:blank",
+        ],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+
+    sock: socket.socket | None = None
+    try:
+        ws_url = None
+        for _ in range(50):
+            try:
+                with urllib.request.urlopen(f"http://127.0.0.1:{cdp_port}/json", timeout=1) as resp:
+                    for tgt in json.loads(resp.read().decode("utf-8")):
+                        if tgt.get("type") == "page":
+                            ws_url = tgt["webSocketDebuggerUrl"]
+                            break
+                if ws_url:
+                    break
+            except Exception:
+                time.sleep(0.1)
+        assert ws_url is not None
+
+        host_port, ws_path = ws_url[5:].split("/", 1)
+        host, port_s = host_port.split(":")
+        sock = socket.create_connection((host, int(port_s)), timeout=10)
+        ws_key = base64.b64encode(os.urandom(16)).decode("ascii")
+        sock.sendall(
+            (
+                f"GET /{ws_path} HTTP/1.1\r\n"
+                f"Host: {host_port}\r\n"
+                "Upgrade: websocket\r\n"
+                "Connection: Upgrade\r\n"
+                f"Sec-WebSocket-Key: {ws_key}\r\n"
+                "Sec-WebSocket-Version: 13\r\n\r\n"
+            ).encode("ascii")
+        )
+        buf = b""
+        while b"\r\n\r\n" not in buf:
+            buf += sock.recv(4096)
+        extra = buf.split(b"\r\n\r\n", 1)[1]
+
+        def _recv_exact(n: int) -> bytes:
+            nonlocal extra
+            out = bytearray()
+            if extra:
+                take = extra[:n]
+                out.extend(take)
+                extra = extra[n:]
+            while len(out) < n:
+                chunk = sock.recv(n - len(out))
+                if not chunk:
+                    raise EOFError("WebSocket closed")
+                out.extend(chunk)
+            return bytes(out)
+
+        msg_id = 0
+
+        def _cdp(method: str, params: dict[str, object] | None = None) -> dict[str, object]:
+            nonlocal msg_id
+            msg_id += 1
+            cid = msg_id
+            data = json.dumps({"id": cid, "method": method, "params": params or {}}).encode("utf-8")
+            mask = os.urandom(4)
+            hdr = bytearray([0x81])
+            if len(data) < 126:
+                hdr.append(0x80 | len(data))
+            elif len(data) < 65536:
+                hdr.append(0x80 | 126)
+                hdr.extend(struct.pack("!H", len(data)))
+            else:
+                hdr.append(0x80 | 127)
+                hdr.extend(struct.pack("!Q", len(data)))
+            hdr.extend(mask)
+            masked = bytes(b ^ mask[i % 4] for i, b in enumerate(data))
+            sock.sendall(bytes(hdr) + masked)
+            while True:
+                b1, b2 = _recv_exact(2)
+                op = b1 & 0x0F
+                length = b2 & 0x7F
+                if length == 126:
+                    length = struct.unpack("!H", _recv_exact(2))[0]
+                elif length == 127:
+                    length = struct.unpack("!Q", _recv_exact(8))[0]
+                if b2 & 0x80:
+                    _ = _recv_exact(4)
+                payload = _recv_exact(length)
+                if op != 1:
+                    continue
+                msg = json.loads(payload.decode("utf-8"))
+                if msg.get("id") == cid:
+                    return msg.get("result", {})
+
+        _cdp("Page.enable")
+        _cdp("Runtime.enable")
+        _cdp(
+            "Emulation.setDeviceMetricsOverride",
+            {"width": 390, "height": 844, "deviceScaleFactor": 1, "mobile": True},
+        )
+        _cdp("Page.navigate", {"url": f"http://127.0.0.1:{srv_port}/"})
+        time.sleep(0.5)
+
+        probe_js = """(() => {
+          const r = (id) => {
+            const el = typeof id === 'string' ? document.querySelector(id) : id;
+            if (!el) return null;
+            const cs = getComputedStyle(el);
+            if (
+              cs.display === 'none' ||
+              cs.visibility === 'hidden' ||
+              el.classList.contains('hidden')
+            ) return null;
+            const b = el.getBoundingClientRect();
+            return { left: b.left, right: b.right, top: b.top, bottom: b.bottom };
+          };
+          const overlaps = (a, b) => (
+            a && b && !(
+              a.right <= b.left + 1 ||
+              b.right <= a.left + 1 ||
+              a.bottom <= b.top + 1 ||
+              b.bottom <= a.top + 1
+            )
+          );
+          const brand = r('.brand-lockup h1');
+          const items = ['#health-pill', '#inhibit-pill', '#theme-toggle-btn', '#lock-btn'];
+          const hits = [];
+          for (const sel of items) {
+            const box = r(sel);
+            if (overlaps(brand, box)) hits.push([sel, brand, box]);
+          }
+          return {
+            overflowX: document.documentElement.scrollWidth > window.innerWidth,
+            hits,
+          };
+        })()"""
+
+        res1 = _cdp("Runtime.evaluate", {"expression": probe_js, "returnByValue": True})["result"][
+            "value"
+        ]
+        assert not res1["overflowX"]
+        assert res1["hits"] == [], f"Mobile topbar overlap with inhibit active: {res1['hits']}"
+
+        # Also simulate bearer-auth mode where #lock-btn is visible alongside #inhibit-pill
+        _cdp(
+            "Runtime.evaluate",
+            {"expression": "document.getElementById('lock-btn').classList.remove('hidden')"},
+        )
+        res2 = _cdp("Runtime.evaluate", {"expression": probe_js, "returnByValue": True})["result"][
+            "value"
+        ]
+        assert not res2["overflowX"]
+        assert res2["hits"] == [], f"Mobile topbar overlap with inhibit + lock: {res2['hits']}"
+    finally:
+        if sock is not None:
+            sock.close()
+        proc.terminate()
+        proc.wait(timeout=5)
+        srv.shutdown()
+        srv.server_close()
+        srv_thread.join(timeout=2.0)

@@ -12,32 +12,97 @@ _INDEX_HTML = r"""<!doctype html>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="icon" href="/favicon.ico" sizes="any">
   <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <script id="theme-init">
+    (function () {
+      var KEY = "ios_backup_vault_theme";
+      var saved = "";
+      try { saved = localStorage.getItem(KEY) || ""; } catch (_) {}
+      var theme = (saved === "light" || saved === "dark")
+        ? saved
+        : (window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
+      document.documentElement.setAttribute("data-theme", theme);
+    })();
+  </script>
   <style>
-    :root {
+    :root,
+    [data-theme="dark"] {
       color-scheme: dark;
-      --bg: #0b1120;
-      --surface: #111827;
-      --surface-2: #1e293b;
-      --surface-3: #0f172a;
-      --border: rgba(148, 163, 184, 0.18);
-      --border-strong: rgba(148, 163, 184, 0.32);
-      --text: #f1f5f9;
-      --muted: #94a3b8;
-      --accent: #38bdf8;
-      --accent-hover: #0ea5e9;
+      --bg: #111317;
+      --topbar-bg: #16191f;
+      --surface: #181b21;
+      --surface-2: #20242c;
+      --surface-3: #13161b;
+      --surface-hover: #272c36;
+      --code-bg: #0d0f13;
+      --code-text: #e2e8f0;
+      --border: rgba(255, 255, 255, 0.08);
+      --border-strong: rgba(255, 255, 255, 0.16);
+      --text: #f3f4f6;
+      --text-secondary: #d1d5db;
+      --muted: #8b949e;
+      --accent: #0369a1;
+      --accent-hover: #075985;
+      --accent-text: #38bdf8;
+      --accent-fg: #ffffff;
+      --accent-soft: rgba(56, 189, 248, 0.14);
       --ok: #22c55e;
+      --ok-soft: rgba(34, 197, 94, 0.12);
+      --ok-text: #4ade80;
       --warn: #f59e0b;
+      --warn-soft: rgba(245, 158, 11, 0.12);
+      --warn-text: #fbbf24;
       --err: #ef4444;
+      --err-soft: rgba(239, 68, 68, 0.14);
+      --err-text: #f87171;
+      --shadow-sm: none;
+      --bubble-me-bg: #0369a1;
+      --bubble-me-fg: #ffffff;
+      --bubble-them-bg: #20242c;
+    }
+    [data-theme="light"] {
+      color-scheme: light;
+      --bg: #f5f7fa;
+      --topbar-bg: #ffffff;
+      --surface: #ffffff;
+      --surface-2: #f1f5f9;
+      --surface-3: #f8fafc;
+      --surface-hover: #e8eef5;
+      --code-bg: #f1f5f9;
+      --code-text: #0f172a;
+      --border: rgba(15, 23, 42, 0.10);
+      --border-strong: rgba(15, 23, 42, 0.18);
+      --text: #0f172a;
+      --text-secondary: #334155;
+      --muted: #57657a;
+      --accent: #0369a1;
+      --accent-hover: #075985;
+      --accent-text: #0369a1;
+      --accent-fg: #ffffff;
+      --accent-soft: rgba(2, 132, 199, 0.10);
+      --ok: #16a34a;
+      --ok-soft: rgba(22, 163, 74, 0.10);
+      --ok-text: #15803d;
+      --warn: #d97706;
+      --warn-soft: rgba(217, 119, 6, 0.10);
+      --warn-text: #b45309;
+      --err: #dc2626;
+      --err-soft: rgba(220, 38, 38, 0.09);
+      --err-text: #b91c1c;
+      --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
+      --bubble-me-bg: #0369a1;
+      --bubble-me-fg: #ffffff;
+      --bubble-them-bg: #e2e8f0;
     }
     * { box-sizing: border-box; }
     html, body { max-width: 100%; overflow-x: hidden; }
     body {
       margin: 0;
-      background: radial-gradient(ellipse at top, rgba(56, 189, 248, 0.12), var(--bg) 55%);
+      background: var(--bg);
       color: var(--text);
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
       line-height: 1.5;
       min-height: 100vh;
+      -webkit-font-smoothing: antialiased;
     }
     .sr-only {
       position: absolute;
@@ -50,52 +115,238 @@ _INDEX_HTML = r"""<!doctype html>
       white-space: nowrap;
       border: 0;
     }
-    .wrap {
+    .tabular { font-variant-numeric: tabular-nums; }
+    .mono {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 0.82rem;
+    }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 0.85em;
+      background: var(--surface-2);
+      padding: 0.1rem 0.35rem;
+      border-radius: 4px;
+    }
+    .hidden { display: none !important; }
+
+    /* Full-width restrained Topbar */
+    .topbar {
+      width: 100%;
+      background: var(--topbar-bg);
+      border-bottom: 1px solid var(--border);
+      position: sticky;
+      top: 0;
+      z-index: 40;
+    }
+    .topbar-inner {
       max-width: 1040px;
       margin: 0 auto;
-      padding: 1.25rem 1.25rem 5rem;
-    }
-    header {
+      padding: 0 1.25rem;
+      min-height: 56px;
       display: flex;
-      flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
-      gap: 0.75rem 1rem;
-      margin-bottom: 1.15rem;
+      gap: 1.25rem;
+    }
+    .topbar-left {
+      display: flex;
+      align-items: center;
+      gap: 1.75rem;
+      min-width: 0;
+      flex: 1 1 auto;
     }
     .brand-lockup {
       display: flex;
       align-items: center;
-      gap: 0.78rem;
+      gap: 0.62rem;
+      flex-shrink: 0;
     }
     .brand-icon {
-      width: 40px;
-      height: 40px;
+      width: 28px;
+      height: 28px;
       flex-shrink: 0;
-      border-radius: 10px;
-      box-shadow: 0 4px 14px rgba(2, 132, 199, 0.28);
+      border-radius: 7px;
+      display: block;
     }
-    h1 { margin: 0; font-size: 1.45rem; font-weight: 700; letter-spacing: -0.02em; }
-    h2 { margin: 0 0 0.75rem; font-size: 1.05rem; font-weight: 650; }
-    h3 { margin: 0 0 0.45rem; font-size: 0.92rem; font-weight: 600; color: #cbd5e1; }
-    .sub { color: var(--muted); font-size: 0.88rem; margin: 0.15rem 0 0; }
+    h1 {
+      margin: 0;
+      font-size: 1.02rem;
+      font-weight: 650;
+      letter-spacing: -0.015em;
+      white-space: nowrap;
+      color: var(--text);
+    }
+    h2 {
+      margin: 0 0 0.7rem;
+      font-size: 0.98rem;
+      font-weight: 650;
+      letter-spacing: -0.01em;
+      color: var(--text);
+    }
+    h3 {
+      margin: 0 0 0.4rem;
+      font-size: 0.88rem;
+      font-weight: 600;
+      color: var(--text-secondary);
+    }
+
+    /* Flat underline navigation */
+    .tabs {
+      display: flex;
+      align-items: stretch;
+      gap: 1.35rem;
+      min-width: 0;
+    }
+    .tab-btn {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 0.4rem;
+      background: transparent;
+      color: var(--muted);
+      border: none;
+      border-bottom: 2px solid transparent;
+      border-radius: 0;
+      padding: 1.02rem 0.15rem;
+      font-size: 0.88rem;
+      font-weight: 500;
+      white-space: nowrap;
+      cursor: pointer;
+      transition: color 0.15s ease, border-color 0.15s ease;
+    }
+    .tab-btn:hover:not(:disabled) {
+      color: var(--text);
+      background: transparent;
+    }
+    .tab-btn.active {
+      color: var(--text);
+      font-weight: 600;
+      border-bottom-color: var(--accent-text);
+    }
+    .tab-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 999px;
+      background: var(--warn);
+      flex-shrink: 0;
+    }
+
+    .topbar-actions {
+      display: flex;
+      align-items: center;
+      gap: 0.65rem;
+      flex-shrink: 0;
+    }
+    .status-indicator {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.42rem;
+      font-size: 0.82rem;
+      font-weight: 500;
+      color: var(--muted);
+      white-space: nowrap;
+      padding: 0 0.2rem;
+    }
+    .status-indicator::before {
+      content: "";
+      width: 7px;
+      height: 7px;
+      border-radius: 999px;
+      background: var(--muted);
+      flex-shrink: 0;
+    }
+    .status-indicator.ok { color: var(--text-secondary); }
+    .status-indicator.ok::before { background: var(--ok); }
+    .status-indicator.warn { color: var(--warn-text); }
+    .status-indicator.warn::before { background: var(--warn); }
+    .status-indicator.err { color: var(--err-text); }
+    .status-indicator.err::before { background: var(--err); }
+
+    .theme-btn {
+      width: 34px;
+      height: 34px;
+      padding: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      background: var(--surface-2);
+      color: var(--text-secondary);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      flex-shrink: 0;
+    }
+    .theme-btn:hover:not(:disabled) {
+      background: var(--surface-hover);
+      color: var(--text);
+      border-color: var(--border-strong);
+    }
+    .theme-btn svg { width: 16px; height: 16px; display: block; }
+    [data-theme="light"] .icon-sun { display: none; }
+    [data-theme="dark"] .icon-moon { display: none; }
+
+    /* Main Content Canvas */
+    .wrap {
+      max-width: 1040px;
+      margin: 0 auto;
+      padding: 1.5rem 1.25rem 5rem;
+    }
+
     .card {
       background: var(--surface);
       border: 1px solid var(--border);
-      border-radius: 14px;
-      padding: 1.2rem;
-      margin-bottom: 1rem;
-      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.28);
+      border-radius: 10px;
+      padding: 1.15rem 1.25rem;
+      margin-bottom: 1.15rem;
+      box-shadow: var(--shadow-sm);
+    }
+    .surface-box {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      box-shadow: var(--shadow-sm);
+      overflow: hidden;
     }
     .card-header {
       display: flex;
       flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
-      gap: 0.6rem;
-      margin-bottom: 0.75rem;
+      gap: 0.65rem;
+      margin-bottom: 0.85rem;
     }
     .card-header h2 { margin: 0; }
+
+    .section-block { margin-bottom: 1.4rem; }
+    .section-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      margin-bottom: 0.65rem;
+    }
+    .section-header h2 {
+      margin: 0;
+      font-size: 0.96rem;
+      font-weight: 650;
+      color: var(--text);
+    }
+    .section-title-group {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.5rem;
+    }
+    .count-badge {
+      font-size: 0.75rem;
+      font-weight: 600;
+      color: var(--muted);
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 0.05rem 0.45rem;
+      font-variant-numeric: tabular-nums;
+    }
+
     .grid {
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
@@ -117,32 +368,40 @@ _INDEX_HTML = r"""<!doctype html>
     .field {
       display: flex;
       flex-direction: column;
-      gap: 0.3rem;
-      margin-bottom: 0.75rem;
+      gap: 0.32rem;
+      margin-bottom: 0.8rem;
       flex: 1 1 180px;
+      min-width: 0;
     }
+    .field-narrow { max-width: 220px; }
+    .field-med { max-width: 420px; }
+
     label {
-      font-size: 0.82rem;
+      font-size: 0.81rem;
       color: var(--muted);
       font-weight: 500;
     }
     input, select {
       background: var(--surface-2);
       border: 1px solid var(--border);
-      border-radius: 8px;
+      border-radius: 7px;
       color: var(--text);
-      padding: 0.55rem 0.75rem;
-      font-size: 0.92rem;
+      padding: 0.54rem 0.72rem;
+      font-size: 0.9rem;
       width: 100%;
+      min-width: 0;
+      transition: border-color 0.15s ease, box-shadow 0.15s ease;
     }
     input[type="checkbox"] {
       width: auto;
       margin: 0;
       accent-color: var(--accent);
+      flex-shrink: 0;
     }
     input:focus, select:focus {
-      outline: 2px solid rgba(56, 189, 248, 0.45);
+      outline: none;
       border-color: var(--accent);
+      box-shadow: 0 0 0 2px var(--accent-soft);
     }
     .pw-wrap {
       position: relative;
@@ -157,148 +416,158 @@ _INDEX_HTML = r"""<!doctype html>
       background: transparent;
       color: var(--muted);
       border: 1px solid transparent;
-      border-radius: 6px;
-      padding: 0.28rem 0.5rem;
-      font-size: 0.76rem;
+      border-radius: 5px;
+      padding: 0.25rem 0.48rem;
+      font-size: 0.75rem;
       font-weight: 600;
+      min-height: 28px;
     }
     .pw-toggle:hover:not(:disabled) {
-      background: rgba(148, 163, 184, 0.14);
+      background: var(--surface-hover);
       color: var(--text);
     }
+
+    /* Buttons */
     button {
       background: var(--accent);
-      color: #082f49;
-      border: none;
-      border-radius: 8px;
-      padding: 0.52rem 0.92rem;
-      font-size: 0.86rem;
-      font-weight: 650;
-      cursor: pointer;
-      transition: background 0.15s ease, opacity 0.15s ease, border-color 0.15s ease;
-    }
-    button:hover:not(:disabled) { background: var(--accent-hover); }
-    button:disabled { opacity: 0.45; cursor: not-allowed; }
-    button.sm { padding: 0.34rem 0.65rem; font-size: 0.78rem; border-radius: 7px; }
-    button.secondary {
-      background: var(--surface-2);
-      color: var(--text);
-      border: 1px solid var(--border);
-    }
-    button.secondary:hover:not(:disabled) { background: #334155; }
-    button.ghost {
-      background: transparent;
-      color: var(--muted);
-      border: 1px solid var(--border);
-    }
-    button.ghost:hover:not(:disabled) {
-      color: var(--text);
-      background: rgba(148, 163, 184, 0.1);
-    }
-    button.danger {
-      background: rgba(239, 68, 68, 0.16);
-      color: #fca5a5;
-      border: 1px solid rgba(239, 68, 68, 0.35);
-    }
-    button.danger:hover:not(:disabled) { background: rgba(239, 68, 68, 0.28); }
-    button.danger-solid {
-      background: #dc2626;
-      color: #fff;
-      border: 1px solid #ef4444;
-    }
-    button.danger-solid:hover:not(:disabled) { background: #b91c1c; }
-    button.link-pill {
-      background: rgba(245, 158, 11, 0.14);
-      color: #fcd34d;
-      border: 1px solid rgba(245, 158, 11, 0.35);
-      border-radius: 999px;
-      padding: 0.24rem 0.68rem;
-      font-size: 0.78rem;
+      color: var(--accent-fg);
+      border: 1px solid transparent;
+      border-radius: 7px;
+      padding: 0.5rem 0.92rem;
+      font-size: 0.85rem;
       font-weight: 600;
-    }
-    button.link-pill:hover:not(:disabled) { background: rgba(245, 158, 11, 0.24); }
-    .tabs {
-      display: flex;
-      gap: 0.35rem;
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 12px;
-      padding: 0.3rem;
-      margin-bottom: 1rem;
-      overflow-x: auto;
-    }
-    .tab-btn {
-      flex: 1 1 auto;
+      cursor: pointer;
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      gap: 0.45rem;
-      background: transparent;
-      color: var(--muted);
-      border: 1px solid transparent;
-      border-radius: 9px;
-      padding: 0.52rem 0.85rem;
-      font-size: 0.88rem;
-      font-weight: 600;
-      white-space: nowrap;
+      gap: 0.4rem;
+      transition: background 0.15s ease, opacity 0.15s ease, border-color 0.15s ease, color 0.15s ease;
     }
-    .tab-btn:hover:not(:disabled) {
+    button:hover:not(:disabled) { background: var(--accent-hover); }
+    button:disabled { opacity: 0.48; cursor: not-allowed; }
+    button.sm { padding: 0.36rem 0.7rem; font-size: 0.8rem; border-radius: 7px; }
+    button.secondary {
+      background: var(--surface-2);
       color: var(--text);
-      background: rgba(148, 163, 184, 0.08);
+      border: 1px solid var(--border-strong);
     }
-    .tab-btn.active {
-      background: rgba(56, 189, 248, 0.16);
-      color: #7dd3fc;
-      border-color: rgba(56, 189, 248, 0.38);
+    button.secondary:hover:not(:disabled) { background: var(--surface-hover); }
+    button.ghost {
+      background: transparent;
+      color: var(--text-secondary);
+      border: 1px solid transparent;
     }
-    .tab-dot {
-      width: 8px;
-      height: 8px;
+    button.ghost:hover:not(:disabled) {
+      color: var(--text);
+      background: var(--surface-2);
+    }
+    button.ghost.active {
+      color: var(--accent-text);
+      background: var(--accent-soft);
+    }
+    button.ghost-bordered {
+      background: transparent;
+      color: var(--text-secondary);
+      border: 1px solid var(--border);
+    }
+    button.ghost-bordered:hover:not(:disabled) {
+      color: var(--text);
+      background: var(--surface-2);
+      border-color: var(--border-strong);
+    }
+    button.danger {
+      background: var(--err-soft);
+      color: var(--err-text);
+      border: 1px solid rgba(239, 68, 68, 0.3);
+    }
+    button.danger:hover:not(:disabled) { background: rgba(239, 68, 68, 0.22); }
+    button.danger-solid {
+      background: #dc2626;
+      color: #ffffff;
+      border: 1px solid #dc2626;
+    }
+    button.danger-solid:hover:not(:disabled) { background: #b91c1c; }
+    button.link-btn {
+      background: transparent;
+      color: var(--accent-text);
+      border: none;
+      padding: 0.25rem 0.4rem;
+      font-size: 0.84rem;
+      font-weight: 600;
+    }
+    button.link-btn:hover:not(:disabled) {
+      background: var(--accent-soft);
+    }
+    button.inline-link-btn {
+      background: transparent;
+      color: var(--warn-text);
+      border: none;
+      padding: 0.15rem 0;
+      font-size: 0.8rem;
+      font-weight: 600;
+    }
+    button.inline-link-btn:hover:not(:disabled) {
+      background: transparent;
+      text-decoration: underline;
+    }
+    button.is-running {
+      background: var(--surface-2);
+      color: var(--accent-text);
+      border: 1px solid var(--border-strong);
+      opacity: 1 !important;
+    }
+    .btn-dot {
+      width: 7px;
+      height: 7px;
       border-radius: 999px;
-      background: var(--warn);
-      box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.22);
+      background: var(--accent-text);
       flex-shrink: 0;
     }
+
+    /* Subtle pills reserved for functional status indicators (Saved, Ready, Restic) */
     .pill {
       display: inline-flex;
       align-items: center;
       gap: 0.35rem;
-      padding: 0.19rem 0.58rem;
-      border-radius: 999px;
-      font-size: 0.76rem;
+      padding: 0.16rem 0.52rem;
+      border-radius: 6px;
+      font-size: 0.75rem;
       font-weight: 600;
-      background: rgba(148, 163, 184, 0.14);
-      color: #cbd5e1;
+      background: var(--surface-2);
+      color: var(--text-secondary);
       border: 1px solid var(--border);
     }
     .pill.ok {
-      background: rgba(34, 197, 94, 0.14);
-      color: #86efac;
-      border-color: rgba(34, 197, 94, 0.35);
+      background: var(--ok-soft);
+      color: var(--ok-text);
+      border-color: rgba(34, 197, 94, 0.26);
     }
     .pill.warn {
-      background: rgba(245, 158, 11, 0.14);
-      color: #fcd34d;
-      border-color: rgba(245, 158, 11, 0.35);
+      background: var(--warn-soft);
+      color: var(--warn-text);
+      border-color: rgba(245, 158, 11, 0.28);
     }
     .pill.err {
-      background: rgba(239, 68, 68, 0.15);
-      color: #fca5a5;
-      border-color: rgba(239, 68, 68, 0.35);
+      background: var(--err-soft);
+      color: var(--err-text);
+      border-color: rgba(239, 68, 68, 0.28);
     }
     .pill.info {
-      background: rgba(56, 189, 248, 0.14);
-      color: #7dd3fc;
-      border-color: rgba(56, 189, 248, 0.35);
+      background: var(--accent-soft);
+      color: var(--accent-text);
+      border-color: rgba(56, 189, 248, 0.28);
     }
+
+    /* Callouts & Readiness */
     .readiness-card {
-      background: linear-gradient(135deg, rgba(245, 158, 11, 0.09), rgba(17, 24, 39, 0.96));
-      border-color: rgba(245, 158, 11, 0.32);
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-left: 3px solid var(--warn);
     }
     .readiness-list {
       display: flex;
       flex-direction: column;
-      gap: 0.5rem;
+      gap: 0.45rem;
       margin-top: 0.65rem;
     }
     .readiness-item {
@@ -308,179 +577,74 @@ _INDEX_HTML = r"""<!doctype html>
       justify-content: space-between;
       gap: 0.5rem;
       padding: 0.55rem 0.75rem;
-      border-radius: 9px;
-      background: rgba(15, 23, 42, 0.72);
+      border-radius: 8px;
+      background: var(--surface-3);
       border: 1px solid var(--border);
       font-size: 0.85rem;
     }
+    .readiness-left {
+      display: flex;
+      align-items: flex-start;
+      gap: 0.55rem;
+      min-width: 0;
+      flex: 1 1 auto;
+    }
+    .readiness-left .pill {
+      flex-shrink: 0;
+      margin-top: 0.05rem;
+    }
     .callout {
-      border-radius: 10px;
+      border-radius: 8px;
       padding: 0.72rem 0.9rem;
       font-size: 0.84rem;
       margin-bottom: 0.85rem;
       border: 1px solid var(--border);
       background: var(--surface-3);
-      color: #cbd5e1;
+      color: var(--text-secondary);
     }
     .callout.info {
-      border-color: rgba(56, 189, 248, 0.35);
-      background: rgba(56, 189, 248, 0.09);
-      color: #bae6fd;
+      border-left: 3px solid var(--accent-text);
+      background: var(--accent-soft);
+      color: var(--text);
     }
     .callout.warn {
-      border-color: rgba(245, 158, 11, 0.38);
-      background: rgba(245, 158, 11, 0.1);
-      color: #fde68a;
+      border-left: 3px solid var(--warn);
+      background: var(--warn-soft);
+      color: var(--text);
     }
     .callout.err {
-      border-color: rgba(239, 68, 68, 0.42);
-      background: rgba(239, 68, 68, 0.12);
-      color: #fecaca;
+      border-left: 3px solid var(--err);
+      background: var(--err-soft);
+      color: var(--err-text);
     }
     .preflight-steps {
       margin: 0.3rem 0 0;
       padding-left: 1.2rem;
     }
     .preflight-steps li { margin: 0.18rem 0; }
-    .device-card {
-      background: var(--surface-2);
+
+    /* Dashboard Status Strip */
+    .status-strip-card {
+      background: var(--surface);
       border: 1px solid var(--border);
-      border-radius: 11px;
-      padding: 0.95rem 1rem;
-      margin-bottom: 0.75rem;
-      transition: border-color 0.2s ease, box-shadow 0.2s ease;
-    }
-    .device-card:last-child { margin-bottom: 0; }
-    .device-card.highlight {
-      border-color: var(--accent);
-      box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.28);
-    }
-    .device-name { font-size: 1rem; font-weight: 680; }
-    .copy-chip {
-      display: inline-flex;
-      align-items: center;
-      gap: 0.3rem;
-      background: rgba(15, 23, 42, 0.7);
-      color: var(--muted);
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      padding: 0.15rem 0.45rem;
-      font-size: 0.76rem;
-      font-weight: 500;
-    }
-    .copy-chip:hover:not(:disabled) {
-      background: rgba(56, 189, 248, 0.14);
-      color: #bae6fd;
-      border-color: rgba(56, 189, 248, 0.35);
-    }
-    .ip-input { max-width: 210px; min-width: 150px; }
-    .mono {
-      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-      font-size: 0.82rem;
-    }
-    .code-head {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 0.5rem;
-      margin-top: 0.75rem;
-    }
-    .code-head:first-of-type { margin-top: 0.25rem; }
-    .code-head h3 { margin: 0; }
-    pre {
-      background: #020617;
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 0.8rem;
-      overflow-x: auto;
-      font-size: 0.8rem;
-      margin: 0.35rem 0 0;
-      color: #e2e8f0;
-    }
-    .usb-chip {
-      display: inline-flex;
-      align-items: center;
-      gap: 0.4rem;
-      padding: 0.36rem 0.72rem;
-      border-radius: 8px;
-      background: rgba(56, 189, 248, 0.1);
-      border: 1px solid rgba(56, 189, 248, 0.32);
-      color: #bae6fd;
-      cursor: pointer;
-      font-size: 0.8rem;
-      text-align: left;
-    }
-    .usb-chip:hover { background: rgba(56, 189, 248, 0.22); }
-    .usb-chip.selected {
-      background: rgba(56, 189, 248, 0.28);
-      border-color: var(--accent);
-      color: #e0f2fe;
-      box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.25);
-    }
-    .hidden { display: none !important; }
-    .hint { font-size: 0.82rem; color: var(--muted); margin: 0.2rem 0 0.7rem; }
-    .match-ok { color: #86efac; font-size: 0.78rem; margin: -0.35rem 0 0.65rem; }
-    .match-err { color: #fca5a5; font-size: 0.78rem; margin: -0.35rem 0 0.65rem; }
-    .checkbox-row {
-      display: flex;
-      align-items: center;
-      gap: 0.5rem;
-      font-size: 0.84rem;
-      color: #cbd5e1;
-      margin: 0.25rem 0 0.75rem;
-      cursor: pointer;
-    }
-    .job-progress { margin-top: 0.65rem; }
-    .stage-steps {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 0.4rem;
-      margin-top: 0.55rem;
-    }
-    .stage-step {
-      font-size: 0.75rem;
-      font-weight: 600;
-      padding: 0.16rem 0.55rem;
-      border-radius: 999px;
-      border: 1px solid var(--border);
-      color: var(--muted);
-      background: rgba(148, 163, 184, 0.08);
-    }
-    .stage-step.done {
-      color: #86efac;
-      border-color: rgba(34, 197, 94, 0.35);
-      background: rgba(34, 197, 94, 0.12);
-    }
-    .stage-step.active {
-      color: #7dd3fc;
-      border-color: rgba(56, 189, 248, 0.5);
-      background: rgba(56, 189, 248, 0.16);
-    }
-    .progress-meta {
-      display: flex;
-      justify-content: space-between;
-      align-items: baseline;
-      gap: 0.75rem;
-      font-size: 0.84rem;
-      color: var(--text);
-      margin: 0.6rem 0 0.35rem;
-    }
-    .progress-track {
-      width: 100%;
-      height: 10px;
-      border-radius: 999px;
-      background: var(--surface-2);
-      border: 1px solid var(--border);
+      border-radius: 10px;
+      box-shadow: var(--shadow-sm);
+      margin-bottom: 1.4rem;
       overflow: hidden;
-      position: relative;
     }
-    .progress-fill {
+    .status-progress-track {
+      width: 100%;
+      height: 4px;
+      background: var(--surface-2);
+      position: relative;
+      overflow: hidden;
+    }
+    .status-progress-fill {
       height: 100%;
-      border-radius: 999px;
-      background: linear-gradient(90deg, #0ea5e9, #38bdf8, #7dd3fc);
+      background: var(--accent-text);
       transition: width 0.35s ease;
     }
-    .progress-fill.indeterminate {
+    .status-progress-fill.indeterminate {
       width: 35%;
       position: absolute;
       animation: progress-indeterminate 1.4s ease-in-out infinite;
@@ -489,12 +653,101 @@ _INDEX_HTML = r"""<!doctype html>
       0% { left: -35%; }
       100% { left: 100%; }
     }
-    details.log-drawer {
-      margin-top: 0.8rem;
-      border-top: 1px solid var(--border);
-      padding-top: 0.65rem;
+    .status-strip-body {
+      padding: 0.85rem 1.15rem;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem 1rem;
     }
-    details.card > summary, details.log-drawer > summary {
+    .status-main {
+      flex: 1 1 320px;
+      min-width: 0;
+    }
+    .status-line {
+      display: flex;
+      align-items: baseline;
+      gap: 0.45rem;
+      font-size: 0.88rem;
+      color: var(--text-secondary);
+    }
+    .status-line .status-dot { align-self: center; }
+    .status-line strong {
+      color: var(--text);
+      font-weight: 650;
+    }
+    .status-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 999px;
+      background: var(--muted);
+      flex-shrink: 0;
+      display: inline-block;
+    }
+    .status-dot.ok { background: var(--ok); }
+    .status-dot.warn { background: var(--warn); }
+    .status-dot.err { background: var(--err); }
+    .status-dot.info { background: var(--accent-text); }
+
+    .stage-steps {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.35rem 0.5rem;
+      font-size: 0.85rem;
+    }
+    .stage-sep {
+      color: var(--muted);
+      font-size: 0.78rem;
+      user-select: none;
+    }
+    .stage-step {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.35rem;
+      color: var(--muted);
+      font-weight: 500;
+    }
+    .stage-step.done {
+      color: var(--ok-text);
+      font-weight: 600;
+    }
+    .stage-step.active {
+      color: var(--accent-text);
+      font-weight: 650;
+    }
+    .status-subline {
+      margin-top: 0.28rem;
+      font-size: 0.81rem;
+      color: var(--muted);
+      overflow-wrap: anywhere;
+    }
+    .status-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.5rem;
+      flex-shrink: 0;
+    }
+    .status-running-meta {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.45rem;
+      font-size: 0.84rem;
+      color: var(--text-secondary);
+      margin-right: 0.25rem;
+    }
+
+    details.log-drawer {
+      border-top: 1px solid var(--border);
+      padding: 0.75rem 1.15rem 1rem;
+      background: var(--surface-3);
+    }
+    details.log-drawer:not([open]) { display: none; }
+    details.log-drawer > summary,
+    details.card > summary,
+    details.history-section > summary {
       list-style: none;
       cursor: pointer;
       display: flex;
@@ -504,60 +757,238 @@ _INDEX_HTML = r"""<!doctype html>
       gap: 0.5rem;
       user-select: none;
     }
+    details.log-drawer > summary::-webkit-details-marker,
     details.card > summary::-webkit-details-marker,
-    details.log-drawer > summary::-webkit-details-marker { display: none; }
+    details.history-section > summary::-webkit-details-marker { display: none; }
     .summary-title {
       display: inline-flex;
       align-items: center;
       gap: 0.45rem;
       font-weight: 650;
-      font-size: 0.92rem;
+      font-size: 0.9rem;
     }
     .summary-caret {
       display: inline-block;
       color: var(--muted);
       transition: transform 0.15s ease;
-      font-size: 0.78rem;
+      font-size: 0.75rem;
     }
     details[open] > summary .summary-caret { transform: rotate(90deg); }
+    .summary-link {
+      cursor: pointer;
+      font-size: 0.85rem;
+      font-weight: 600;
+      color: var(--accent-text);
+    }
+
+    pre {
+      background: var(--code-bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 0.8rem;
+      overflow-x: auto;
+      font-size: 0.8rem;
+      margin: 0.35rem 0 0;
+      color: var(--code-text);
+    }
     pre.log-view {
       max-height: 220px;
       overflow-y: auto;
       font-size: 0.76rem;
-      line-height: 1.45;
+      line-height: 1.48;
       white-space: pre-wrap;
       word-break: break-word;
       margin-top: 0.55rem;
     }
-    .history-table-wrap {
-      overflow-x: auto;
-      margin-top: 0.7rem;
+
+    /* Device Row Cards */
+    .device-list {
+      display: flex;
+      flex-direction: column;
+      gap: 0.65rem;
     }
+    .device-row-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 0.95rem 1.15rem;
+      box-shadow: var(--shadow-sm);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.8rem 1rem;
+      transition: border-color 0.18s ease, box-shadow 0.18s ease;
+    }
+    .device-row-card.highlight {
+      border-color: var(--accent-text);
+      box-shadow: 0 0 0 2px var(--accent-soft);
+    }
+    .device-main {
+      min-width: 0;
+      flex: 1 1 300px;
+    }
+    .device-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.55rem;
+      margin-bottom: 0.25rem;
+      min-width: 0;
+    }
+    .device-name {
+      font-size: 0.98rem;
+      font-weight: 650;
+      color: var(--text);
+    }
+    .copy-chip {
+      display: inline-block;
+      vertical-align: bottom;
+      background: transparent;
+      color: var(--muted);
+      border: 1px solid transparent;
+      border-radius: 5px;
+      padding: 0.1rem 0.35rem;
+      font-size: 0.79rem;
+      font-weight: 400;
+      max-width: min(230px, 100%);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      text-align: left;
+    }
+    .copy-chip:hover:not(:disabled) {
+      background: var(--surface-2);
+      color: var(--text);
+      border-color: var(--border);
+    }
+    .device-meta {
+      font-size: 0.82rem;
+      color: var(--muted);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.15rem 0.42rem;
+      line-height: 1.45;
+    }
+    .meta-ok { color: var(--text-secondary); }
+    .meta-warn { color: var(--warn-text); font-weight: 500; }
+    .meta-err { color: var(--err-text); font-weight: 500; }
+    .device-blocker-row {
+      margin-top: 0.35rem;
+    }
+    .device-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.45rem;
+      flex-shrink: 0;
+    }
+
+    /* Settings Manage Device cards */
+    .device-card {
+      background: var(--surface-3);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 0.9rem 1rem;
+      margin-bottom: 0.65rem;
+      transition: border-color 0.2s ease, box-shadow 0.2s ease;
+    }
+    .device-card:last-child { margin-bottom: 0; }
+    .device-card.highlight {
+      border-color: var(--accent-text);
+      box-shadow: 0 0 0 2px var(--accent-soft);
+    }
+    .device-udid-wrap {
+      overflow-wrap: anywhere;
+      word-break: break-word;
+    }
+    .ip-input { max-width: 210px; min-width: 150px; }
+
+    /* Recent Activity Table */
+    .history-table-wrap { overflow-x: auto; }
     table.history-table {
       width: 100%;
       border-collapse: collapse;
-      font-size: 0.82rem;
+      font-size: 0.84rem;
     }
     table.history-table th, table.history-table td {
       text-align: left;
-      padding: 0.5rem 0.6rem;
+      padding: 0.68rem 1rem;
       border-bottom: 1px solid var(--border);
-      vertical-align: top;
+      vertical-align: middle;
       white-space: nowrap;
-    }
-    table.history-table td.err-col {
-      white-space: normal;
-      min-width: 140px;
-      color: #fca5a5;
     }
     table.history-table th {
       color: var(--muted);
-      font-size: 0.76rem;
+      font-size: 0.72rem;
       font-weight: 600;
       text-transform: uppercase;
-      letter-spacing: 0.03em;
+      letter-spacing: 0.05em;
+      background: var(--surface-3);
     }
-    table.history-table tr:last-child td { border-bottom: none; }
+    table.history-table td { color: var(--text-secondary); }
+    table.history-table td.td-device { color: var(--text); font-weight: 500; }
+    table.history-table td.err-col {
+      white-space: normal;
+      min-width: 130px;
+      color: var(--err-text);
+      font-size: 0.81rem;
+    }
+    table.history-table tbody tr:last-child td { border-bottom: none; }
+    .status-cell {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.45rem;
+      font-weight: 500;
+      color: var(--text);
+    }
+    .empty-pad { padding: 1rem 1.15rem; margin: 0 !important; }
+
+    .code-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+      margin-top: 0.75rem;
+    }
+    .code-head:first-of-type { margin-top: 0.25rem; }
+    .code-head h3 { margin: 0; }
+    .usb-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4rem;
+      padding: 0.42rem 0.72rem;
+      border-radius: 7px;
+      background: var(--accent-soft);
+      border: 1px solid rgba(56, 189, 248, 0.28);
+      color: var(--text);
+      cursor: pointer;
+      font-size: 0.8rem;
+      text-align: left;
+      overflow-wrap: anywhere;
+      word-break: break-word;
+    }
+    .usb-chip:hover { border-color: var(--accent-text); }
+    .usb-chip.selected {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 2px var(--accent-soft);
+    }
+    .hint { font-size: 0.82rem; color: var(--muted); margin: 0.2rem 0 0.7rem; }
+    .match-ok { color: var(--ok-text); font-size: 0.78rem; margin: -0.35rem 0 0.65rem; }
+    .match-err { color: var(--err-text); font-size: 0.78rem; margin: -0.35rem 0 0.65rem; }
+    .checkbox-row {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      font-size: 0.84rem;
+      color: var(--text-secondary);
+      margin: 0.25rem 0 0.75rem;
+      cursor: pointer;
+    }
+    .sched-skip { color: var(--warn-text); margin-top: 0.25rem; }
+
+    /* Toasts */
     .toast-stack {
       position: fixed;
       right: 1rem;
@@ -575,56 +1006,31 @@ _INDEX_HTML = r"""<!doctype html>
       align-items: flex-start;
       justify-content: space-between;
       gap: 0.65rem;
-      padding: 0.72rem 0.85rem;
-      border-radius: 10px;
-      font-size: 0.85rem;
-      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+      padding: 0.72rem 0.88rem;
+      border-radius: 9px;
+      font-size: 0.84rem;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22);
       border: 1px solid var(--border-strong);
-      background: #0f172a;
+      background: var(--surface);
       color: var(--text);
     }
-    .toast-item.ok {
-      border-color: rgba(34, 197, 94, 0.45);
-      background: #052e16;
-      color: #dcfce7;
-    }
-    .toast-item.err {
-      border-color: rgba(239, 68, 68, 0.5);
-      background: #450a0a;
-      color: #fee2e2;
-    }
-    .toast-item.info {
-      border-color: rgba(56, 189, 248, 0.45);
-      background: #082f49;
-      color: #e0f2fe;
-    }
+    .toast-item.ok { border-left: 3px solid var(--ok); }
+    .toast-item.err { border-left: 3px solid var(--err); }
+    .toast-item.info { border-left: 3px solid var(--accent-text); }
     .toast-close {
       background: transparent;
-      color: inherit;
-      opacity: 0.78;
+      color: var(--muted);
       padding: 0.05rem 0.35rem;
       font-size: 1rem;
       line-height: 1.2;
       flex-shrink: 0;
     }
     .toast-close:hover:not(:disabled) {
-      background: rgba(255, 255, 255, 0.12);
-      opacity: 1;
+      background: var(--surface-2);
+      color: var(--text);
     }
-    @media (max-width: 640px) {
-      .wrap { padding: 1rem 0.75rem 5.5rem; }
-      h1 { font-size: 1.25rem; }
-      .card { padding: 0.9rem; }
-      .tabs { gap: 0.18rem; padding: 0.22rem; scrollbar-width: none; }
-      .tabs::-webkit-scrollbar { display: none; }
-      .tab-btn { padding: 0.42rem 0.34rem; font-size: 0.72rem; gap: 0.22rem; }
-      .ip-input { max-width: none; flex: 1 1 150px; }
-      .toast-stack { right: 0.75rem; left: 0.75rem; bottom: 0.75rem; width: auto; }
-      .msg-layout { grid-template-columns: 1fr !important; min-height: 0; }
-      .msg-sidebar.mobile-hidden { display: none; }
-      .msg-pane.mobile-hidden { display: none; }
-      .msg-back-btn { display: inline-flex !important; }
-    }
+
+    /* Messages Tab */
     .msg-toolbar {
       display: flex;
       flex-wrap: wrap;
@@ -637,18 +1043,18 @@ _INDEX_HTML = r"""<!doctype html>
     }
     .msg-layout {
       display: grid;
-      grid-template-columns: 310px 1fr;
+      grid-template-columns: 300px 1fr;
       gap: 0.85rem;
-      min-height: 520px;
+      min-height: 500px;
     }
     .msg-sidebar {
       display: flex;
       flex-direction: column;
       border: 1px solid var(--border);
-      border-radius: 10px;
+      border-radius: 9px;
       background: var(--surface-3);
       overflow: hidden;
-      max-height: 620px;
+      max-height: min(68vh, 620px);
     }
     .msg-search-box {
       padding: 0.55rem;
@@ -670,13 +1076,13 @@ _INDEX_HTML = r"""<!doctype html>
       border: none;
       border-bottom: 1px solid var(--border);
       border-radius: 0;
-      padding: 0.62rem 0.72rem;
+      padding: 0.65rem 0.75rem;
       font-weight: 400;
     }
-    .msg-chat-item:hover:not(:disabled) { background: rgba(56, 189, 248, 0.09); }
+    .msg-chat-item:hover:not(:disabled) { background: var(--surface-2); }
     .msg-chat-item.active {
-      background: rgba(56, 189, 248, 0.16);
-      border-left: 3px solid var(--accent);
+      background: var(--accent-soft);
+      border-left: 3px solid var(--accent-text);
     }
     .msg-chat-top {
       display: flex;
@@ -685,14 +1091,15 @@ _INDEX_HTML = r"""<!doctype html>
       gap: 0.4rem;
     }
     .msg-chat-title {
-      font-weight: 650;
+      font-weight: 600;
       font-size: 0.86rem;
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
+      color: var(--text);
     }
     .msg-chat-date {
-      font-size: 0.7rem;
+      font-size: 0.72rem;
       color: var(--muted);
       white-space: nowrap;
       flex-shrink: 0;
@@ -709,25 +1116,25 @@ _INDEX_HTML = r"""<!doctype html>
       display: flex;
       flex-direction: column;
       border: 1px solid var(--border);
-      border-radius: 10px;
+      border-radius: 9px;
       background: var(--surface-3);
       overflow: hidden;
-      max-height: 620px;
+      max-height: min(68vh, 620px);
     }
     .msg-pane-head {
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 0.5rem;
-      padding: 0.58rem 0.78rem;
+      padding: 0.6rem 0.8rem;
       border-bottom: 1px solid var(--border);
-      background: rgba(15, 23, 42, 0.85);
+      background: var(--surface);
     }
     .msg-back-btn { display: none; }
     .msg-stream {
       flex: 1 1 auto;
       overflow-y: auto;
-      padding: 0.8rem;
+      padding: 0.85rem;
       display: flex;
       flex-direction: column;
       gap: 0.5rem;
@@ -746,20 +1153,21 @@ _INDEX_HTML = r"""<!doctype html>
       padding: 0 0.25rem;
     }
     .bubble {
-      padding: 0.48rem 0.72rem;
+      padding: 0.48rem 0.75rem;
       border-radius: 13px;
       font-size: 0.86rem;
-      line-height: 1.4;
+      line-height: 1.42;
       white-space: pre-wrap;
       word-break: break-word;
+      max-width: 100%;
     }
     .bubble-row.me .bubble {
-      background: #0284c7;
-      color: #f0f9ff;
+      background: var(--bubble-me-bg);
+      color: var(--bubble-me-fg);
       border-bottom-right-radius: 4px;
     }
     .bubble-row.them .bubble {
-      background: var(--surface-2);
+      background: var(--bubble-them-bg);
       color: var(--text);
       border: 1px solid var(--border);
       border-bottom-left-radius: 4px;
@@ -771,15 +1179,15 @@ _INDEX_HTML = r"""<!doctype html>
       margin-top: 0.35rem;
     }
     .att-img {
-      max-width: min(290px, 65vw);
+      max-width: min(280px, 100%);
       max-height: 320px;
-      border-radius: 9px;
+      border-radius: 8px;
       border: 1px solid var(--border);
       display: block;
       object-fit: cover;
     }
     .att-media {
-      max-width: min(300px, 65vw);
+      max-width: min(290px, 100%);
       border-radius: 8px;
     }
     .att-link {
@@ -787,11 +1195,18 @@ _INDEX_HTML = r"""<!doctype html>
       align-items: center;
       gap: 0.35rem;
       font-size: 0.76rem;
-      color: #7dd3fc;
+      color: var(--accent-text);
       text-decoration: none;
       margin-top: 0.18rem;
+      overflow-wrap: anywhere;
     }
     .att-link:hover { text-decoration: underline; }
+    .bubble-row.me .att-link {
+      color: var(--bubble-me-fg);
+      text-decoration: underline;
+    }
+
+    /* Restore & Settings sub-components */
     .restore-mode-grid {
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
@@ -802,12 +1217,13 @@ _INDEX_HTML = r"""<!doctype html>
       display: flex;
       align-items: flex-start;
       gap: 0.5rem;
-      padding: 0.6rem 0.7rem;
-      border-radius: 9px;
+      padding: 0.62rem 0.72rem;
+      border-radius: 8px;
       border: 1px solid var(--border);
       background: var(--surface-3);
       cursor: pointer;
       font-size: 0.82rem;
+      color: var(--text);
     }
     .mode-option input[type="radio"] { width: auto; margin-top: 0.18rem; accent-color: var(--accent); }
     .staged-item {
@@ -816,26 +1232,32 @@ _INDEX_HTML = r"""<!doctype html>
       align-items: center;
       justify-content: space-between;
       gap: 0.55rem;
-      padding: 0.62rem 0.75rem;
-      border-radius: 9px;
+      padding: 0.68rem 0.78rem;
+      border-radius: 8px;
       border: 1px solid var(--border);
       background: var(--surface-3);
       margin-bottom: 0.5rem;
     }
     .staged-item:last-child { margin-bottom: 0; }
+    .staged-path {
+      margin: 0.18rem 0 0;
+      word-break: break-all;
+      overflow-wrap: anywhere;
+    }
     .checklist-box {
-      border: 1px solid rgba(245, 158, 11, 0.32);
-      background: rgba(245, 158, 11, 0.06);
-      border-radius: 10px;
+      border: 1px solid var(--border);
+      border-left: 3px solid var(--warn);
+      background: var(--warn-soft);
+      border-radius: 8px;
       padding: 0.75rem 0.85rem;
       margin: 0.65rem 0 0.85rem;
     }
-    .checklist-box .checkbox-row { margin: 0.32rem 0; }
+    .checklist-box .checkbox-row { margin: 0.35rem 0; min-height: 36px; }
     .sub-box {
       border: 1px solid var(--border);
       background: var(--surface-3);
-      border-radius: 10px;
-      padding: 0.8rem 0.9rem;
+      border-radius: 8px;
+      padding: 0.82rem 0.92rem;
       margin: 0.55rem 0 0.85rem;
     }
     .sched-status-grid {
@@ -846,55 +1268,267 @@ _INDEX_HTML = r"""<!doctype html>
     }
     .sched-dev-card {
       border: 1px solid var(--border);
-      background: var(--surface-2);
-      border-radius: 9px;
+      background: var(--surface-3);
+      border-radius: 8px;
       padding: 0.7rem 0.85rem;
       font-size: 0.82rem;
     }
     .per-dev-override {
       border: 1px solid var(--border);
-      background: var(--surface-2);
-      border-radius: 9px;
+      background: var(--surface-3);
+      border-radius: 8px;
       padding: 0.7rem 0.85rem;
       margin-bottom: 0.6rem;
     }
     .per-dev-override:last-child { margin-bottom: 0; }
+    .form-submit-offset { margin-bottom: 0.75rem; }
+    .restic-submit-offset { margin-bottom: 0.5rem; }
+    .snap-row {
+      display: flex;
+      flex-wrap: nowrap;
+      gap: 0.45rem;
+      align-items: center;
+      width: 100%;
+    }
+    .snap-row select { flex: 1 1 auto; min-width: 0; }
+    .snap-row button { flex-shrink: 0; }
+    .auth-pw-wrap { flex: 1 1 260px; }
+
+    /* Responsive Tablet / Mobile Topbar & Forms */
+    @media (max-width: 768px) {
+      .topbar-inner {
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.4rem 0.6rem;
+        padding: 0.5rem 0.85rem;
+        min-height: 0;
+      }
+      .topbar-left {
+        display: contents;
+      }
+      .brand-lockup {
+        order: 1;
+        padding: 0.1rem 0;
+        min-width: 0;
+      }
+      .topbar-actions {
+        order: 2;
+        position: static;
+        flex-wrap: wrap;
+        justify-content: flex-end;
+        gap: 0.38rem;
+        margin-left: auto;
+      }
+      .tabs {
+        order: 3;
+        flex-basis: 100%;
+        width: calc(100% + 1.7rem);
+        margin: 0.35rem -0.85rem -0.5rem;
+        border-top: 1px solid var(--border);
+        padding: 0 0.45rem;
+        gap: 0.15rem;
+        justify-content: space-between;
+      }
+      .tab-btn {
+        flex: 0 1 auto;
+        min-height: 44px;
+        padding: 0.5rem 0.3rem;
+        font-size: 0.76rem;
+        gap: 0.25rem;
+      }
+      .wrap { padding: 1.05rem 0.85rem 5.5rem; }
+    }
+
+    @media (max-width: 640px) {
+      .card { padding: 0.95rem; }
+      .grid { grid-template-columns: 1fr; }
+      .field-narrow, .field-med, .ip-input {
+        max-width: none;
+        width: 100%;
+      }
+      input, select {
+        min-height: 44px;
+        font-size: 16px;
+      }
+      input[type="checkbox"], input[type="radio"] {
+        min-height: 0;
+        width: 18px;
+        height: 18px;
+      }
+      .checkbox-row { min-height: 40px; }
+      .pw-toggle { min-height: 36px; }
+      .form-stack-mobile {
+        flex-direction: column;
+        align-items: stretch !important;
+      }
+      .form-stack-mobile > .field { width: 100%; flex: 1 1 auto !important; margin-bottom: 0.75rem !important; }
+      .form-stack-mobile > .pw-wrap, .auth-pw-wrap { flex: 0 0 auto; width: 100%; }
+      .form-stack-mobile > button,
+      .form-stack-mobile > .pw-wrap,
+      #auth-form button[type="submit"],
+      #msg-unlock-btn,
+      #restore-submit-btn,
+      #pair-submit,
+      #enc-submit,
+      #restic-submit,
+      #sched-save-btn,
+      #notif-save-btn,
+      #notif-test-btn,
+      #stage-snapshot-btn,
+      #scan-usb-btn {
+        width: 100%;
+        min-height: 44px;
+        margin-bottom: 0;
+      }
+      .form-submit-offset, .restic-submit-offset { margin-bottom: 0; }
+      .readiness-item { flex-direction: column; align-items: stretch; }
+      .readiness-left { flex: 0 0 auto; width: 100%; }
+      .readiness-item button { width: 100%; min-height: 44px; }
+
+      .status-strip-body { padding: 0.85rem 0.95rem; }
+      .status-actions { width: 100%; justify-content: flex-start; }
+      .status-actions button { min-height: 40px; }
+
+      .device-row-card { padding: 0.9rem 0.95rem; }
+      .copy-chip { max-width: min(185px, 100%); }
+      .device-actions {
+        width: 100%;
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 0.45rem;
+      }
+      .device-actions button {
+        width: 100%;
+        min-height: 42px;
+      }
+      .device-actions button:last-child:nth-child(odd) {
+        grid-column: 1 / -1;
+      }
+
+      /* Mobile Recent Activity stacked rows */
+      .history-table-wrap { overflow-x: visible; }
+      table.history-table thead { display: none; }
+      table.history-table,
+      table.history-table tbody { display: block; width: 100%; }
+      table.history-table tbody tr {
+        display: grid;
+        grid-template-columns: auto auto 1fr;
+        gap: 0.22rem 0.65rem;
+        padding: 0.78rem 0.9rem;
+        border-bottom: 1px solid var(--border);
+        align-items: baseline;
+      }
+      table.history-table tbody tr:last-child { border-bottom: none; }
+      table.history-table td {
+        border: none;
+        padding: 0;
+        white-space: normal;
+      }
+      table.history-table td.td-device {
+        grid-column: 1 / 3;
+        grid-row: 1;
+        font-size: 0.92rem;
+        font-weight: 650;
+      }
+      table.history-table td.td-status {
+        grid-column: 3;
+        grid-row: 1;
+        justify-self: end;
+      }
+      table.history-table td.td-finished {
+        grid-column: 1;
+        grid-row: 2;
+        font-size: 0.78rem;
+        color: var(--muted);
+      }
+      table.history-table td.td-size {
+        grid-column: 2;
+        grid-row: 2;
+        font-size: 0.78rem;
+        color: var(--muted);
+      }
+      table.history-table td.td-duration {
+        grid-column: 3;
+        grid-row: 2;
+        font-size: 0.78rem;
+        color: var(--muted);
+        justify-self: start;
+      }
+      table.history-table td.err-col {
+        grid-column: 1 / -1;
+        grid-row: 3;
+        padding-top: 0.15rem;
+      }
+      table.history-table td.err-col:empty { display: none; }
+
+      .toast-stack { right: 0.75rem; left: 0.75rem; bottom: 0.75rem; width: auto; }
+      .msg-layout { grid-template-columns: 1fr !important; min-height: 0; }
+      .msg-sidebar, .msg-pane { max-height: min(65vh, 560px); }
+      .msg-pane { min-height: 360px; }
+      .msg-sidebar.mobile-hidden { display: none; }
+      .msg-pane.mobile-hidden { display: none; }
+      .msg-back-btn { display: inline-flex !important; min-height: 40px; }
+      .bubble-row { max-width: 88%; }
+      .msg-toolbar button { min-height: 40px; }
+      .staged-item .row { width: 100%; }
+      .staged-item .row button { flex: 1 1 auto; min-height: 40px; }
+      .device-card .row-between > .row { width: 100%; }
+      .device-card .row-between > .row button { flex: 1 1 auto; min-height: 44px; }
+    }
   </style>
 </head>
 <body>
-  <div class="wrap">
-    <header>
-      <div class="brand-lockup">
-        <svg class="brand-icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="40" height="40" aria-hidden="true">
-          <rect x="24" y="24" width="464" height="464" rx="108" ry="108" fill="#0f172a"/>
-          <rect x="208" y="90" width="170" height="280" rx="28" ry="28" fill="#0284c7"/>
-          <rect x="172" y="116" width="170" height="284" rx="28" ry="28" fill="#38bdf8"/>
-          <rect x="134" y="142" width="170" height="288" rx="30" ry="30" fill="#f8fafc"/>
-          <rect x="196" y="158" width="46" height="11" rx="5.5" ry="5.5" fill="#0f172a"/>
-          <circle cx="219" cy="268" r="19" fill="#38bdf8"/>
-          <rect x="209" y="276" width="20" height="38" rx="10" ry="10" fill="#38bdf8"/>
-        </svg>
-        <div>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <div class="brand-lockup">
+          <svg class="brand-icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="28" height="28" aria-hidden="true">
+            <rect x="24" y="24" width="464" height="464" rx="108" ry="108" fill="#0f172a"/>
+            <rect x="208" y="90" width="170" height="280" rx="28" ry="28" fill="#0284c7"/>
+            <rect x="172" y="116" width="170" height="284" rx="28" ry="28" fill="#38bdf8"/>
+            <rect x="134" y="142" width="170" height="288" rx="30" ry="30" fill="#f8fafc"/>
+            <rect x="196" y="158" width="46" height="11" rx="5.5" ry="5.5" fill="#0f172a"/>
+            <circle cx="219" cy="268" r="19" fill="#38bdf8"/>
+            <rect x="209" y="276" width="20" height="38" rx="10" ry="10" fill="#38bdf8"/>
+          </svg>
           <h1>iOS Backup Vault</h1>
-          <p class="sub">Local encrypted iOS backup, Messages &amp; Restic vault</p>
         </div>
+        <nav id="main-nav" class="tabs hidden" role="tablist" aria-label="Workspace navigation">
+          <button id="tab-btn-dashboard" class="tab-btn active" type="button" role="tab" data-tab="dashboard" aria-selected="true">Dashboard</button>
+          <button id="tab-btn-messages" class="tab-btn" type="button" role="tab" data-tab="messages" aria-selected="false">Messages</button>
+          <button id="tab-btn-restore" class="tab-btn" type="button" role="tab" data-tab="restore" aria-selected="false">Restore</button>
+          <button id="tab-btn-setup" class="tab-btn" type="button" role="tab" data-tab="setup" aria-selected="false">Pair &amp; Setup<span id="badge-setup" class="tab-dot hidden" title="Setup action needed"></span></button>
+          <button id="tab-btn-settings" class="tab-btn" type="button" role="tab" data-tab="settings" aria-selected="false">Settings<span id="badge-settings" class="tab-dot hidden" title="Restic passphrase not configured"></span></button>
+        </nav>
       </div>
-      <div class="row">
-        <span id="health-pill" class="pill">Checking health…</span>
-        <span id="inhibit-pill" class="pill hidden">Sleep Inhibit</span>
+      <div class="topbar-actions">
+        <span id="health-pill" class="status-indicator" title="Checking worker health" aria-label="Checking worker health">Checking…</span>
+        <span id="inhibit-pill" class="status-indicator warn hidden" title="Sleep inhibition active">Sleep Inhibit</span>
+        <button id="theme-toggle-btn" class="theme-btn" type="button" aria-label="Toggle light or dark theme" title="Toggle light or dark theme">
+          <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+          </svg>
+          <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+          </svg>
+        </button>
         <button id="lock-btn" class="secondary sm hidden" type="button">Lock</button>
       </div>
-    </header>
+    </div>
+  </header>
 
-    <section id="auth-card" class="card hidden">
+  <div class="wrap">
+    <section id="auth-card" class="card hidden" style="max-width:560px;margin:2rem auto;">
       <h2>Unlock with Worker Auth Token</h2>
       <p class="hint">
         Paste your <code>WORKER_AUTH_TOKEN</code> (stored only in this browser tab's
         <code>sessionStorage</code> and sent as an <code>Authorization: Bearer</code> header).
       </p>
-      <form id="auth-form" class="row">
+      <form id="auth-form" class="row form-stack-mobile">
         <input type="text" name="username" value="ios-backup-vault" autocomplete="username" class="sr-only" tabindex="-1" aria-hidden="true">
-        <div class="pw-wrap" style="flex:1 1 260px;">
+        <div class="pw-wrap auth-pw-wrap">
           <input id="token-input" type="password" placeholder="Paste WORKER_AUTH_TOKEN…" autocomplete="current-password" required>
           <button class="pw-toggle" type="button" data-toggle-pw="token-input">Show</button>
         </div>
@@ -903,26 +1537,6 @@ _INDEX_HTML = r"""<!doctype html>
     </section>
 
     <div id="app" class="hidden">
-      <nav class="tabs" role="tablist" aria-label="Workspace navigation">
-        <button id="tab-btn-dashboard" class="tab-btn active" type="button" role="tab" data-tab="dashboard" aria-selected="true">
-          Dashboard
-        </button>
-        <button id="tab-btn-messages" class="tab-btn" type="button" role="tab" data-tab="messages" aria-selected="false">
-          Messages
-        </button>
-        <button id="tab-btn-restore" class="tab-btn" type="button" role="tab" data-tab="restore" aria-selected="false">
-          Restore
-        </button>
-        <button id="tab-btn-setup" class="tab-btn" type="button" role="tab" data-tab="setup" aria-selected="false">
-          Pair &amp; Setup
-          <span id="badge-setup" class="tab-dot hidden" title="Setup action needed"></span>
-        </button>
-        <button id="tab-btn-settings" class="tab-btn" type="button" role="tab" data-tab="settings" aria-selected="false">
-          Settings
-          <span id="badge-settings" class="tab-dot hidden" title="Restic passphrase not configured"></span>
-        </button>
-      </nav>
-
       <div id="tab-dashboard" role="tabpanel">
         <section id="readiness-banner" class="card readiness-card hidden">
           <div class="row-between">
@@ -932,26 +1546,35 @@ _INDEX_HTML = r"""<!doctype html>
           <div id="readiness-list" class="readiness-list"></div>
         </section>
 
-        <section class="card">
-          <div class="card-header">
-            <h2>Worker Status</h2>
-            <div class="row">
-              <button id="refresh-btn" class="secondary sm" type="button">Refresh</button>
-              <button id="cancel-btn" class="danger sm hidden" type="button">Cancel Active Job</button>
+        <section class="status-strip-card">
+          <div id="status-progress-track" class="status-progress-track hidden">
+            <div id="status-progress-fill" class="status-progress-fill"></div>
+          </div>
+          <div class="status-strip-body">
+            <div id="job-status" class="status-main">
+              <div class="status-line"><span class="status-dot"></span><span>Loading…</span></div>
+            </div>
+            <div class="status-actions">
+              <span id="status-running-meta" class="status-running-meta tabular hidden">
+                <span id="status-pct-label"></span>
+                <span id="elapsed-clock"></span>
+              </span>
+              <button id="refresh-btn" class="ghost sm" type="button">Refresh</button>
+              <button id="logs-toggle-btn" class="ghost sm" type="button" aria-expanded="false">Logs</button>
+              <button id="cancel-btn" class="ghost-bordered sm hidden" type="button">Cancel</button>
               <span id="cancel-confirm-wrap" class="row hidden">
                 <button id="cancel-confirm-btn" class="danger-solid sm" type="button">Confirm Cancel?</button>
                 <button id="cancel-keep-btn" class="ghost sm" type="button">Keep Running</button>
               </span>
             </div>
           </div>
-          <div id="job-status" class="hint" style="margin:0;">Loading…</div>
 
           <details id="live-log-details" class="log-drawer">
             <summary>
               <span class="summary-title">
                 <span class="summary-caret">&#9656;</span>
                 Live Output Log
-                <span id="live-log-count" class="pill hidden">0</span>
+                <span id="live-log-count" class="count-badge hidden">0</span>
               </span>
               <button id="copy-log-btn" class="secondary sm" type="button">Copy Log</button>
             </summary>
@@ -959,25 +1582,25 @@ _INDEX_HTML = r"""<!doctype html>
           </details>
         </section>
 
-        <section class="card">
-          <div class="card-header">
-            <h2>Configured Devices &amp; Backups</h2>
-            <button id="goto-pair-btn" class="secondary sm" type="button">+ Pair New Device</button>
+        <section class="section-block">
+          <div class="section-header">
+            <h2>Devices</h2>
+            <button id="goto-pair-btn" class="link-btn" type="button">+ Pair Device</button>
           </div>
-          <div id="devices-list"><p class="hint" style="margin:0;">Loading devices…</p></div>
+          <div id="devices-list" class="device-list"><p class="hint" style="margin:0;">Loading devices…</p></div>
         </section>
 
-        <details id="history-details" class="card">
-          <summary>
-            <span class="summary-title">
+        <details id="history-details" class="section-block history-section" open>
+          <summary class="section-header">
+            <span class="section-title-group">
               <span class="summary-caret">&#9656;</span>
-              Recent Jobs
-              <span id="history-count" class="pill">0</span>
+              <h2>Recent Activity</h2>
+              <span id="history-count" class="count-badge">0</span>
             </span>
-            <span class="hint" style="margin:0;">Last 20 persisted runs</span>
+            <span class="hint" style="margin:0;">Last 20 runs</span>
           </summary>
-          <div id="history-body" class="history-table-wrap">
-            <p class="hint" style="margin:0;">No completed jobs recorded yet.</p>
+          <div id="history-body" class="surface-box history-table-wrap">
+            <p class="hint empty-pad">No completed jobs recorded yet.</p>
           </div>
         </details>
       </div>
@@ -990,14 +1613,14 @@ _INDEX_HTML = r"""<!doctype html>
           </div>
           <form id="msg-unlock-form">
             <input type="text" name="username" value="ios-messages-viewer" autocomplete="username" class="sr-only" tabindex="-1" aria-hidden="true">
-            <div class="row" style="align-items:flex-end;">
+            <div class="row form-stack-mobile" style="align-items:flex-end;">
               <div class="field">
                 <label for="msg-device">Device</label>
                 <select id="msg-device" required></select>
               </div>
               <div class="field">
                 <label for="msg-snapshot">Backup / Restic Snapshot</label>
-                <div class="row" style="flex-wrap:nowrap;">
+                <div class="snap-row">
                   <select id="msg-snapshot">
                     <option value="latest">Latest backup</option>
                   </select>
@@ -1005,7 +1628,7 @@ _INDEX_HTML = r"""<!doctype html>
                 </div>
               </div>
             </div>
-            <div class="row" style="align-items:flex-end;">
+            <div class="row form-stack-mobile" style="align-items:flex-end;">
               <div class="field">
                 <label for="msg-pw">iOS Backup Encryption Password</label>
                 <div class="pw-wrap">
@@ -1013,7 +1636,7 @@ _INDEX_HTML = r"""<!doctype html>
                   <button class="pw-toggle" type="button" data-toggle-pw="msg-pw">Show</button>
                 </div>
               </div>
-              <button id="msg-unlock-btn" type="submit" style="margin-bottom:0.75rem;">Unlock Messages</button>
+              <button id="msg-unlock-btn" class="form-submit-offset" type="submit">Unlock Messages</button>
             </div>
           </form>
         </section>
@@ -1063,7 +1686,7 @@ _INDEX_HTML = r"""<!doctype html>
             <h2>Select Device &amp; Snapshot</h2>
             <button id="restore-refresh-snaps-btn" class="secondary sm" type="button">Refresh Snapshots</button>
           </div>
-          <div class="row">
+          <div class="row form-stack-mobile">
             <div class="field" style="margin-bottom:0;">
               <label for="restore-device">Device</label>
               <select id="restore-device"></select>
@@ -1075,7 +1698,7 @@ _INDEX_HTML = r"""<!doctype html>
               </select>
             </div>
           </div>
-          <p id="restore-snap-status" class="hint" style="margin:0.5rem 0 0;"></p>
+          <p id="restore-snap-status" class="hint" style="margin:0.55rem 0 0;"></p>
         </section>
 
         <section class="card">
@@ -1104,7 +1727,7 @@ _INDEX_HTML = r"""<!doctype html>
               </label>
             </div>
             <details style="margin-bottom:0.75rem;">
-              <summary style="cursor:pointer;font-size:0.86rem;font-weight:600;color:#7dd3fc;">Advanced: Selective Restore (iMazing-style)</summary>
+              <summary class="summary-link">Advanced: Selective Restore (iMazing-style)</summary>
               <div class="restore-mode-grid" style="margin-top:0.55rem;">
                 <label class="mode-option">
                   <input type="radio" name="restore-mode" value="messages">
@@ -1134,7 +1757,7 @@ _INDEX_HTML = r"""<!doctype html>
               <label class="checkbox-row"><input class="restore-check" type="checkbox"><span>I understand the device will reboot and selected data will be overwritten</span></label>
             </div>
 
-            <div class="row" style="align-items:flex-end;">
+            <div class="row form-stack-mobile" style="align-items:flex-end;">
               <div class="field">
                 <label for="restore-confirm-device">Type exact device name to confirm (<code id="restore-target-label">select device</code>)</label>
                 <input id="restore-confirm-device" type="text" placeholder="Exact device name" autocomplete="off" required>
@@ -1164,7 +1787,7 @@ _INDEX_HTML = r"""<!doctype html>
                 <li>Tap <strong>Trust This Computer</strong> and enter your device passcode.</li>
               </ol>
             </div>
-            <div class="row" style="margin-bottom:0.65rem;">
+            <div class="row form-stack-mobile" style="margin-bottom:0.65rem;">
               <button id="scan-usb-btn" class="secondary sm" type="button">Scan USB Devices</button>
               <span id="usb-scan-status" class="hint" style="margin:0;"></span>
             </div>
@@ -1227,7 +1850,7 @@ _INDEX_HTML = r"""<!doctype html>
         <section class="card">
           <div class="card-header">
             <h2>Manage Devices</h2>
-            <button id="settings-goto-pair-btn" class="secondary sm" type="button">+ Pair New Device</button>
+            <button id="settings-goto-pair-btn" class="link-btn" type="button">+ Pair Device</button>
           </div>
           <p class="hint">
             Assign each device's static LAN IP (updates the snippets below live) or remove a device from <code>devices.json</code> without deleting backup files on disk.
@@ -1257,7 +1880,7 @@ _INDEX_HTML = r"""<!doctype html>
           </div>
           <form id="restic-form">
             <input type="text" name="username" value="restic-repository" autocomplete="username" class="sr-only" tabindex="-1" aria-hidden="true">
-            <div class="row" style="align-items:flex-end;">
+            <div class="row form-stack-mobile" style="align-items:flex-end;">
               <div class="field" style="margin-bottom:0.5rem;">
                 <label for="restic-pw">New Restic Passphrase</label>
                 <div class="pw-wrap">
@@ -1272,13 +1895,13 @@ _INDEX_HTML = r"""<!doctype html>
                   <button class="pw-toggle" type="button" data-toggle-pw="restic-pw-confirm">Show</button>
                 </div>
               </div>
-              <button id="restic-submit" type="submit" style="margin-bottom:0.5rem;">Save Restic Password</button>
+              <button id="restic-submit" class="restic-submit-offset" type="submit">Save Restic Password</button>
             </div>
             <div id="restic-pw-match" class="hidden" style="margin-top:0.2rem;"></div>
             <details id="restic-advanced" class="hidden" style="margin-top:0.65rem;">
               <summary style="cursor:pointer;font-size:0.84rem;font-weight:600;color:var(--muted);">Advanced recovery options</summary>
               <div style="margin-top:0.55rem;">
-                <div class="field" style="max-width:420px;margin-bottom:0.5rem;">
+                <div class="field field-med" style="margin-bottom:0.5rem;">
                   <label for="restic-current-pw">Current Restic Passphrase (optional — leave blank to use saved <code>restic.pass</code>)</label>
                   <div class="pw-wrap">
                     <input id="restic-current-pw" type="password" placeholder="Only needed if saved restic.pass is out of sync" autocomplete="current-password">
@@ -1312,7 +1935,7 @@ _INDEX_HTML = r"""<!doctype html>
               <input id="sched-enabled" type="checkbox">
               <span><strong>Enable built-in automated backups</strong></span>
             </label>
-            <div class="row">
+            <div class="row form-stack-mobile">
               <div class="field">
                 <label for="sched-interval">Interval (hours, 1–720)</label>
                 <input id="sched-interval" type="number" min="1" max="720" value="24" required>
@@ -1326,7 +1949,7 @@ _INDEX_HTML = r"""<!doctype html>
                 <input id="sched-win-end" type="time" value="22:30" required>
               </div>
             </div>
-            <div class="row">
+            <div class="row form-stack-mobile">
               <div class="field">
                 <label for="sched-tz">Timezone (IANA)</label>
                 <input id="sched-tz" type="text" list="tz-suggestions" value="America/Los_Angeles" placeholder="America/Los_Angeles" required>
@@ -1353,8 +1976,8 @@ _INDEX_HTML = r"""<!doctype html>
                 <input id="sched-battery-guard" type="checkbox" checked>
                 <span><strong>Enable Battery &amp; Charging Pre-Backup Guard</strong> (queries <code>com.apple.mobile.battery</code> before scheduled runs)</span>
               </label>
-              <div class="row" style="align-items:flex-end;">
-                <div class="field" style="margin-bottom:0;max-width:220px;">
+              <div class="row form-stack-mobile" style="align-items:flex-end;">
+                <div class="field field-narrow" style="margin-bottom:0;">
                   <label for="sched-min-battery">Minimum Battery % (0–100)</label>
                   <input id="sched-min-battery" type="number" min="0" max="100" value="20" required>
                 </div>
@@ -1366,13 +1989,13 @@ _INDEX_HTML = r"""<!doctype html>
             </div>
 
             <details id="sched-per-device-details" style="margin-bottom:0.85rem;">
-              <summary style="cursor:pointer;font-size:0.86rem;font-weight:600;color:#7dd3fc;">Per-Device Schedule Overrides (optional)</summary>
+              <summary class="summary-link">Per-Device Schedule Overrides (optional)</summary>
               <div id="sched-per-device-list" style="margin-top:0.65rem;">
                 <p class="hint" style="margin:0;">Pair a device to configure per-device overrides.</p>
               </div>
             </details>
 
-            <div class="row">
+            <div class="row form-stack-mobile">
               <button id="sched-save-btn" type="submit">Save Settings</button>
               <button id="sched-refresh-btn" class="secondary sm" type="button">Refresh Status</button>
             </div>
@@ -1403,7 +2026,7 @@ _INDEX_HTML = r"""<!doctype html>
               <input id="notif-enabled" type="checkbox">
               <span><strong>Enable notifications</strong></span>
             </label>
-            <div class="row">
+            <div class="row form-stack-mobile">
               <div class="field">
                 <label for="notif-provider">Provider</label>
                 <select id="notif-provider">
@@ -1414,7 +2037,7 @@ _INDEX_HTML = r"""<!doctype html>
                   <option value="generic">Generic JSON Webhook</option>
                 </select>
               </div>
-              <div class="field" style="max-width:240px;">
+              <div class="field field-narrow">
                 <label for="notif-overdue-days">Overdue Alert Threshold (days, 1–365)</label>
                 <input id="notif-overdue-days" type="number" min="1" max="365" step="1" value="7" required>
               </div>
@@ -1522,7 +2145,7 @@ _INDEX_HTML = r"""<!doctype html>
 
             <div style="margin:0.5rem 0 0.85rem;">
               <label style="display:block;margin-bottom:0.35rem;">Trigger Events</label>
-              <div class="row" style="gap:1rem;">
+              <div class="row" style="gap:0.75rem 1.1rem;">
                 <label class="checkbox-row" style="margin:0;"><input id="notif-ev-success" type="checkbox" checked><span>Backup succeeded</span></label>
                 <label class="checkbox-row" style="margin:0;"><input id="notif-ev-failure" type="checkbox" checked><span>Backup failed</span></label>
                 <label class="checkbox-row" style="margin:0;"><input id="notif-ev-pairing" type="checkbox" checked><span>Pairing expired</span></label>
@@ -1530,7 +2153,7 @@ _INDEX_HTML = r"""<!doctype html>
               </div>
             </div>
 
-            <div class="row">
+            <div class="row form-stack-mobile">
               <button id="notif-save-btn" type="submit">Save Settings</button>
               <button id="notif-test-btn" type="button" class="secondary">Send Test Notification</button>
             </div>
@@ -1571,6 +2194,7 @@ _INDEX_HTML = r"""<!doctype html>
     (function () {
       const TOKEN_KEY = "iphone_backup_worker_token";
       const MSG_SESSION_KEY = "iphone_backup_worker_msg_session";
+      const THEME_KEY = "ios_backup_vault_theme";
       const BASE_TITLE = "iOS Backup Vault";
       const VALID_TABS = ["dashboard", "messages", "restore", "setup", "settings"];
 
@@ -1614,6 +2238,25 @@ _INDEX_HTML = r"""<!doctype html>
 
       const $ = (id) => document.getElementById(id);
 
+      function applyTheme(theme) {
+        const next = theme === "light" ? "light" : "dark";
+        document.documentElement.setAttribute("data-theme", next);
+        const btn = $("theme-toggle-btn");
+        if (btn) {
+          const label = next === "dark" ? "Switch to light theme" : "Switch to dark theme";
+          btn.setAttribute("aria-label", label);
+          btn.setAttribute("title", label);
+        }
+      }
+
+      applyTheme(document.documentElement.getAttribute("data-theme") || "dark");
+      $("theme-toggle-btn").addEventListener("click", () => {
+        const cur = document.documentElement.getAttribute("data-theme") === "light" ? "light" : "dark";
+        const next = cur === "light" ? "dark" : "light";
+        applyTheme(next);
+        try { localStorage.setItem(THEME_KEY, next); } catch (_) {}
+      });
+
       function escapeHtml(s) {
         return String(s == null ? "" : s)
           .replace(/&/g, "&amp;").replace(/</g, "&lt;")
@@ -1651,7 +2294,7 @@ _INDEX_HTML = r"""<!doctype html>
           if (!btn) return;
           const prev = btn.dataset.origLabel || btn.textContent;
           btn.dataset.origLabel = prev;
-          btn.textContent = doneLabel || "Copied \u2713";
+          btn.textContent = doneLabel || "Copied";
           setTimeout(() => { btn.textContent = prev; }, 1600);
         };
         const fallback = () => {
@@ -1858,6 +2501,15 @@ _INDEX_HTML = r"""<!doctype html>
 
       function stopLogPolling() {
         if (logTimer) { clearTimeout(logTimer); logTimer = null; }
+      }
+
+      function syncLogsToggleButton() {
+        const btn = $("logs-toggle-btn");
+        const details = $("live-log-details");
+        if (!btn || !details) return;
+        const isOpen = Boolean(details.open);
+        btn.setAttribute("aria-expanded", isOpen ? "true" : "false");
+        btn.classList.toggle("active", isOpen);
       }
 
       async function fetchJobLog() {
@@ -2194,17 +2846,19 @@ _INDEX_HTML = r"""<!doctype html>
             const row = document.createElement("div");
             row.className = "staged-item";
             const info = document.createElement("div");
+            info.style.minWidth = "0";
+            info.style.flex = "1 1 240px";
             info.innerHTML = '<strong class="mono">' + escapeHtml(item.stage_id) + '</strong> ' +
-              '<span class="pill">' + escapeHtml(fmtBytes(item.size_bytes)) + '</span> ' +
+              '<span class="pill tabular">' + escapeHtml(fmtBytes(item.size_bytes)) + '</span> ' +
               '<span class="hint" style="margin:0;">' + escapeHtml(fmtLocalTime(item.created_at)) + '</span>' +
-              '<div class="mono hint" style="margin:0.18rem 0 0;">' + escapeHtml(item.path) + '</div>';
+              '<div class="mono hint staged-path">' + escapeHtml(item.path) + '</div>';
             const btns = document.createElement("div");
             btns.className = "row";
             const cpBtn = document.createElement("button");
             cpBtn.type = "button";
             cpBtn.className = "secondary sm";
             cpBtn.textContent = "Copy Path";
-            cpBtn.onclick = () => copyText(item.path, cpBtn, "Copied \u2713");
+            cpBtn.onclick = () => copyText(item.path, cpBtn, "Copied");
             btns.appendChild(cpBtn);
             if (confirmDeleteStageActive[key]) {
               const confBtn = document.createElement("button");
@@ -2309,6 +2963,7 @@ _INDEX_HTML = r"""<!doctype html>
         if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
         if (pendingSizeTimer) { clearTimeout(pendingSizeTimer); pendingSizeTimer = null; }
         $("app").classList.add("hidden");
+        $("main-nav").classList.add("hidden");
         $("lock-btn").classList.add("hidden");
         $("auth-card").classList.remove("hidden");
         $("token-input").value = "";
@@ -2316,31 +2971,41 @@ _INDEX_HTML = r"""<!doctype html>
       }
 
       async function checkHealth() {
+        const el = $("health-pill");
         try {
           const res = await fetch("/health", { cache: "no-store" });
           if (res.ok) {
-            $("health-pill").textContent = "Worker Online";
-            $("health-pill").className = "pill ok";
+            el.textContent = "Online";
+            el.className = "status-indicator ok";
+            el.setAttribute("title", "Worker Online");
+            el.setAttribute("aria-label", "Worker Online");
             return;
           }
         } catch (_) {}
-        $("health-pill").textContent = "Worker Unreachable";
-        $("health-pill").className = "pill err";
+        el.textContent = "Offline";
+        el.className = "status-indicator err";
+        el.setAttribute("title", "Worker Unreachable");
+        el.setAttribute("aria-label", "Worker Unreachable");
       }
 
       function renderStatus(st) {
         lastStatusData = st;
         const inhibit = $("inhibit-pill");
-        inhibit.classList.remove("hidden");
         if (st.inhibit_active) {
-          inhibit.textContent = "Sleep Inhibit Active";
-          inhibit.className = "pill warn";
+          inhibit.textContent = "Sleep Inhibit";
+          inhibit.className = "status-indicator warn";
+          inhibit.classList.remove("hidden");
         } else {
-          inhibit.textContent = "Sleep Inhibit Idle";
-          inhibit.className = "pill";
+          inhibit.classList.add("hidden");
         }
 
         const box = $("job-status");
+        const track = $("status-progress-track");
+        const fill = $("status-progress-fill");
+        const runMeta = $("status-running-meta");
+        const pctEl = $("status-pct-label");
+        const clockEl = $("elapsed-clock");
+
         if (st.busy && st.current_job) {
           const j = st.current_job;
           if ($("cancel-confirm-wrap").classList.contains("hidden")) {
@@ -2351,19 +3016,21 @@ _INDEX_HTML = r"""<!doctype html>
             : Math.max(0, Math.floor((Date.now() - Date.parse(j.started_at || "")) / 1000) || 0);
           startElapsedTimer(elapsed, j.started_at);
 
-          let stageOrder = j.stage === "tunnel"
-            ? ["tunnel", "backup", "restic", "cleanup"]
-            : ["backup", "restic", "cleanup"];
-          if (j.stage === "stage") {
+          let stageOrder = ["backup", "restic", "cleanup"];
+          if (j.stage === "tunnel") {
+            stageOrder = ["tunnel", "backup", "restic", "cleanup"];
+          } else if (j.stage === "export") {
+            stageOrder = ["export", "restic", "cleanup"];
+          } else if (j.stage === "stage") {
             stageOrder = ["stage", "cleanup"];
           } else if (j.stage === "safety_backup" || j.stage === "prepare" || j.stage === "restore") {
             stageOrder = ["safety_backup", "prepare", "restore", "cleanup"];
           }
           const stageLabels = {
             tunnel: "Tunnel",
-            backup: "iOS Backup",
+            backup: "Backup",
             export: "Export",
-            restic: "Restic",
+            restic: "Snapshot",
             stage: "Stage Snapshot",
             safety_backup: "Safety Backup",
             prepare: "Prepare",
@@ -2373,55 +3040,82 @@ _INDEX_HTML = r"""<!doctype html>
           const activeIdx = stageOrder.indexOf(j.stage);
           const stepsHtml = stageOrder.map((key, idx) => {
             let cls = "stage-step";
-            if (activeIdx >= 0 && idx < activeIdx) cls += " done";
-            else if (idx === activeIdx) cls += " active";
-            return '<span class="' + cls + '">' + escapeHtml(stageLabels[key] || key) + '</span>';
-          }).join("");
+            let dotCls = "status-dot";
+            if (activeIdx >= 0 && idx < activeIdx) {
+              cls += " done";
+              dotCls += " ok";
+            } else if (idx === activeIdx) {
+              cls += " active";
+              dotCls += " info";
+            }
+            const dotHtml = (idx <= activeIdx) ? '<span class="' + dotCls + '"></span>' : "";
+            return '<span class="' + cls + '">' + dotHtml + escapeHtml(stageLabels[key] || key) + "</span>";
+          }).join('<span class="stage-sep">\u2192</span>');
+
           const hasPct = typeof j.progress_percent === "number" && !Number.isNaN(j.progress_percent);
           const pct = hasPct ? Math.max(0, Math.min(100, j.progress_percent)) : null;
-          const pctLabel = hasPct ? pct.toFixed(pct % 1 === 0 ? 0 : 1) + "%" : "Working\u2026";
-          const detailText = j.progress_detail || ("Stage: " + (j.stage || "running"));
-          const fillHtml = hasPct
-            ? '<div class="progress-fill" style="width:' + pct + '%"></div>'
-            : '<div class="progress-fill indeterminate"></div>';
-          document.title = (hasPct ? pctLabel : "Working\u2026") + " \u00b7 " + BASE_TITLE;
+          const pctLabel = hasPct ? pct.toFixed(pct % 1 === 0 ? 0 : 1) + "%" : "";
+          const detailText = j.progress_detail || ("Stage: " + (stageLabels[j.stage] || j.stage || "running"));
+          const modeSuffix = j.stage === "tunnel" ? " (Wi-Fi)" : "";
+
+          track.classList.remove("hidden");
+          if (hasPct) {
+            fill.className = "status-progress-fill";
+            fill.style.width = pct + "%";
+          } else {
+            fill.className = "status-progress-fill indeterminate";
+            fill.style.width = "";
+          }
+
+          runMeta.classList.remove("hidden");
+          pctEl.textContent = pctLabel ? (pctLabel + " \u00b7") : "";
+          clockEl.textContent = fmtDuration(elapsed);
+
+          document.title = (pctLabel || "Working\u2026") + " \u00b7 " + BASE_TITLE;
           box.innerHTML =
-            '<div><span class="pill info">Running</span> ' +
-            '<strong>' + escapeHtml(j.device) + '</strong> \u2014 elapsed <code id="elapsed-clock">' +
-            escapeHtml(fmtDuration(elapsed)) + '</code></div>' +
-            '<div class="job-progress">' +
-            '<div class="stage-steps">' + stepsHtml + '</div>' +
-            '<div class="progress-meta"><span>' + escapeHtml(detailText) + '</span>' +
-            '<span class="mono">' + escapeHtml(pctLabel) + '</span></div>' +
-            '<div class="progress-track">' + fillHtml + '</div>' +
-            '<div class="hint" style="margin:0.35rem 0 0;" title="' + escapeHtml(j.started_at || "") + '">Started ' +
-            escapeHtml(fmtLocalTime(j.started_at)) + '</div></div>';
+            '<div class="stage-steps">' + stepsHtml + "</div>" +
+            '<div class="status-subline" title="' + escapeHtml(j.started_at ? ("Started " + fmtLocalTime(j.started_at)) : "") + '">' +
+            "<strong>" + escapeHtml(j.device) + "</strong>" + escapeHtml(modeSuffix) +
+            " \u00b7 " + escapeHtml(detailText) + "</div>";
         } else if (st.busy) {
           stopElapsedTimer();
           resetCancelConfirm();
+          track.classList.remove("hidden");
+          fill.className = "status-progress-fill indeterminate";
+          fill.style.width = "";
+          runMeta.classList.add("hidden");
           document.title = "Busy \u00b7 " + BASE_TITLE;
           box.innerHTML =
-            '<div><span class="pill info">Busy</span> Onboarding action in progress\u2026</div>' +
-            '<div class="job-progress"><div class="progress-track">' +
-            '<div class="progress-fill indeterminate"></div></div></div>';
+            '<div class="status-line"><span class="status-dot info"></span><span><strong>Busy</strong> \u00b7 Onboarding action in progress\u2026</span></div>';
         } else {
           stopElapsedTimer();
           resetCancelConfirm();
+          track.classList.add("hidden");
+          fill.className = "status-progress-fill";
+          fill.style.width = "0%";
+          runMeta.classList.add("hidden");
           document.title = BASE_TITLE;
           if (st.last_job) {
             const j = st.last_job;
-            const cls = j.status === "succeeded" ? "ok" : (j.status === "cancelled" ? "warn" : "err");
-            const extra = j.status === "succeeded"
-              ? fmtBytes(j.backup_bytes) + " in " + fmtDuration(j.duration_seconds)
-              : (j.error_code || "error") + (j.error_message ? ": " + j.error_message : "");
+            const dotCls = j.status === "succeeded" ? "ok" : (j.status === "cancelled" ? "warn" : "err");
+            const rel = j.finished_at ? fmtRelativeTime(j.finished_at) : "";
+            let summaryTxt = "";
+            if (j.status === "succeeded") {
+              summaryTxt = "Last backup succeeded" + (rel ? " " + rel : "") + " (" + fmtBytes(j.backup_bytes) + " in " + fmtDuration(j.duration_seconds) + ")";
+            } else if (j.status === "cancelled") {
+              summaryTxt = "Last run cancelled" + (rel ? " " + rel : "") + " (" + j.device + ")";
+            } else {
+              const errNote = (j.error_code || "error") + (j.error_message ? ": " + j.error_message : "");
+              summaryTxt = "Last run failed" + (rel ? " " + rel : "") + " (" + j.device + " \u2014 " + errNote + ")";
+            }
             box.innerHTML =
-              '<span class="pill">Idle</span> Last job: <span class="pill ' + cls + '">' +
-              escapeHtml(j.status) + '</span> <strong>' + escapeHtml(j.device) +
-              '</strong> \u2014 ' + escapeHtml(extra) + ' <span title="' +
-              escapeHtml(j.finished_at || "") + '">(finished ' +
-              escapeHtml(fmtLocalTime(j.finished_at)) + ')</span>';
+              '<div class="status-line" title="' + escapeHtml(j.finished_at ? fmtLocalTime(j.finished_at) : "") + '">' +
+              '<span class="status-dot ' + dotCls + '"></span>' +
+              "<span><strong>Idle</strong> \u00b7 " + escapeHtml(summaryTxt) + "</span>" +
+              "</div>";
           } else {
-            box.innerHTML = '<span class="pill ok">Idle</span> Ready for onboarding or backups.';
+            box.innerHTML =
+              '<div class="status-line"><span class="status-dot ok"></span><span><strong>Idle</strong> \u00b7 Ready for onboarding or backups</span></div>';
           }
         }
       }
@@ -2431,27 +3125,33 @@ _INDEX_HTML = r"""<!doctype html>
         $("history-count").textContent = String(lastHistoryJobs.length);
         const body = $("history-body");
         if (!lastHistoryJobs.length) {
-          body.innerHTML = '<p class="hint" style="margin:0;">No completed jobs recorded yet.</p>';
+          body.innerHTML = '<p class="hint empty-pad">No completed jobs recorded yet.</p>';
           return;
         }
+        const statusLabels = {
+          succeeded: "Succeeded",
+          cancelled: "Cancelled",
+          failed: "Failed",
+        };
         const rowsHtml = lastHistoryJobs.map((j) => {
-          const cls = j.status === "succeeded" ? "ok" : (j.status === "cancelled" ? "warn" : "err");
+          const dotCls = j.status === "succeeded" ? "ok" : (j.status === "cancelled" ? "warn" : "err");
+          const statusLabel = statusLabels[j.status] || (j.status || "");
           const sizeTxt = j.backup_bytes ? fmtBytes(j.backup_bytes) : "\u2014";
           const detail = j.error_message || j.error_code || "";
           return (
             "<tr>" +
-            '<td title="' + escapeHtml(j.finished_at || j.started_at || "") + '">' + escapeHtml(fmtLocalTime(j.finished_at || j.started_at)) + "</td>" +
-            "<td><strong>" + escapeHtml(j.device || "") + "</strong></td>" +
-            '<td><span class="pill ' + cls + '">' + escapeHtml(j.status || "") + "</span></td>" +
-            '<td class="mono">' + escapeHtml(sizeTxt) + "</td>" +
-            '<td class="mono">' + escapeHtml(fmtDuration(j.duration_seconds)) + "</td>" +
+            '<td class="td-finished tabular" title="' + escapeHtml(j.finished_at || j.started_at || "") + '">' + escapeHtml(fmtLocalTime(j.finished_at || j.started_at)) + "</td>" +
+            '<td class="td-device">' + escapeHtml(j.device || "") + "</td>" +
+            '<td class="td-size mono tabular">' + escapeHtml(sizeTxt) + "</td>" +
+            '<td class="td-duration mono tabular">' + escapeHtml(fmtDuration(j.duration_seconds)) + "</td>" +
+            '<td class="td-status"><span class="status-cell"><span class="status-dot ' + dotCls + '"></span><span>' + escapeHtml(statusLabel) + "</span></span></td>" +
             '<td class="err-col">' + escapeHtml(detail) + "</td>" +
             "</tr>"
           );
         }).join("");
         body.innerHTML =
           '<table class="history-table"><thead><tr>' +
-          "<th>Finished</th><th>Device</th><th>Status</th><th>Size</th><th>Duration</th><th>Note</th>" +
+          "<th>Finished</th><th>Device</th><th>Size</th><th>Duration</th><th>Status</th><th>Note</th>" +
           "</tr></thead><tbody>" + rowsHtml + "</tbody></table>";
       }
 
@@ -2479,7 +3179,7 @@ _INDEX_HTML = r"""<!doctype html>
         }
         if (pw === cf) {
           el.className = "match-ok";
-          el.textContent = "Passwords match \u2713";
+          el.textContent = "Passwords match";
         } else {
           el.className = "match-err";
           el.textContent = "Passwords do not match yet";
@@ -2542,13 +3242,13 @@ _INDEX_HTML = r"""<!doctype html>
         const addItem = (ok, label, btnText, onClick) => {
           const row = document.createElement("div");
           row.className = "readiness-item";
-          const left = document.createElement("span");
+          const left = document.createElement("div");
+          left.className = "readiness-left";
           const pill = document.createElement("span");
           pill.className = "pill " + (ok ? "ok" : "warn");
           pill.textContent = ok ? "Done" : "Todo";
           left.appendChild(pill);
           const txt = document.createElement("span");
-          txt.style.marginLeft = "0.55rem";
           txt.textContent = label;
           left.appendChild(txt);
           row.appendChild(left);
@@ -2612,7 +3312,7 @@ _INDEX_HTML = r"""<!doctype html>
           const strong = document.createElement("strong");
           strong.textContent = d.name;
           const udidSpan = document.createElement("span");
-          udidSpan.className = "mono";
+          udidSpan.className = "mono device-udid-wrap";
           udidSpan.style.color = "var(--muted)";
           udidSpan.textContent = d.udid;
           titleWrap.appendChild(strong);
@@ -2621,7 +3321,7 @@ _INDEX_HTML = r"""<!doctype html>
 
           if (isDirty) {
             const unsaved = document.createElement("span");
-            unsaved.className = "pill warn";
+            unsaved.className = "pill warn unsaved-pill";
             unsaved.textContent = "Unsaved";
             top.appendChild(unsaved);
           }
@@ -2631,7 +3331,7 @@ _INDEX_HTML = r"""<!doctype html>
           actions.className = "row-between";
 
           const ipGroup = document.createElement("div");
-          ipGroup.className = "row";
+          ipGroup.className = "row form-stack-mobile";
           ipGroup.style.flex = "1 1 260px";
           const ipInput = document.createElement("input");
           ipInput.type = "text";
@@ -2782,116 +3482,116 @@ _INDEX_HTML = r"""<!doctype html>
           list.innerHTML = '<div class="callout info" style="margin:0;">No devices paired yet. Open <strong>Pair &amp; Setup</strong> to connect an iPhone or iPad over USB.</div>';
         } else {
           list.innerHTML = "";
+          const activeJob = (busy && lastStatusData && lastStatusData.current_job) ? lastStatusData.current_job : null;
           for (const d of data.devices) {
             const card = document.createElement("div");
-            card.className = "device-card";
+            card.className = "device-row-card";
             const ready = d.has_backup_password && data.restic_password_configured;
+            const isThisBackingUp = Boolean(
+              activeJob &&
+              activeJob.device === d.name &&
+              ["tunnel", "backup", "export", "restic", "cleanup"].indexOf(activeJob.stage) >= 0
+            );
 
-            const top = document.createElement("div");
-            top.className = "row-between";
-            top.style.marginBottom = "0.55rem";
+            const main = document.createElement("div");
+            main.className = "device-main";
 
-            const identity = document.createElement("div");
-            identity.className = "row";
+            const head = document.createElement("div");
+            head.className = "device-head";
             const nameEl = document.createElement("span");
             nameEl.className = "device-name";
             nameEl.textContent = d.name;
             const udidBtn = document.createElement("button");
             udidBtn.type = "button";
             udidBtn.className = "copy-chip mono";
-            udidBtn.title = "Click to copy UDID";
+            udidBtn.title = "Click to copy UDID: " + d.udid;
             udidBtn.textContent = d.udid;
-            udidBtn.onclick = () => copyText(d.udid, udidBtn, "Copied \u2713");
-            identity.appendChild(nameEl);
-            identity.appendChild(udidBtn);
-            top.appendChild(identity);
+            udidBtn.onclick = () => copyText(d.udid, udidBtn, "Copied");
+            head.appendChild(nameEl);
+            head.appendChild(udidBtn);
+            main.appendChild(head);
 
-            const manageBtn = document.createElement("button");
-            manageBtn.type = "button";
-            manageBtn.className = "ghost sm";
-            manageBtn.textContent = "Manage";
-            manageBtn.onclick = () => {
-              switchTab("settings");
-              setTimeout(() => {
-                const row = $("manage-dev-" + d.name);
-                if (row) {
-                  row.classList.add("highlight");
-                  row.scrollIntoView({ behavior: "smooth", block: "center" });
-                  setTimeout(() => row.classList.remove("highlight"), 2200);
-                }
-              }, 40);
-            };
-            top.appendChild(manageBtn);
-            card.appendChild(top);
-
-            const pills = document.createElement("div");
-            pills.className = "row";
-            pills.style.marginBottom = "0.7rem";
-            const addPill = (text, cls, title) => {
+            const meta = document.createElement("div");
+            meta.className = "device-meta tabular";
+            const metaItems = [];
+            const pushMeta = (text, cls, title) => {
               const sp = document.createElement("span");
-              sp.className = "pill" + (cls ? " " + cls : "");
+              if (cls) sp.className = cls;
               sp.textContent = text;
               if (title) sp.title = title;
-              pills.appendChild(sp);
+              metaItems.push(sp);
             };
-            addPill(d.has_backup_password ? "Encrypted \u2713" : "Needs Encryption", d.has_backup_password ? "ok" : "warn");
+            pushMeta(d.has_backup_password ? "Encrypted" : "Needs encryption", d.has_backup_password ? "meta-ok" : "meta-warn");
             if (d.size_pending && !d.latest_bytes) {
-              addPill(
-                busy ? "Backup: Updating\u2026" : "Backup: Calculating\u2026",
-                "info",
+              pushMeta(
+                busy ? "Backup updating\u2026" : "Backup calculating\u2026",
+                "",
                 busy
                   ? "Backup is actively running; directory size will refresh on completion"
                   : "Calculating backup directory size in background\u2026"
               );
             } else if (d.has_latest_backup) {
-              addPill("Backup: " + fmtBytes(d.latest_bytes), "ok");
+              pushMeta(fmtBytes(d.latest_bytes), "meta-ok");
             } else {
-              addPill("No Backup Yet", "");
+              pushMeta("No backup yet", "");
             }
+            pushMeta(d.has_restic_repo ? "Restic snapshots" : "No Restic yet", "");
             if (d.last_backup_at) {
-              addPill("Last backup: " + fmtRelativeTime(d.last_backup_at), "ok", fmtLocalTime(d.last_backup_at) + " (" + d.last_backup_at + ")");
+              pushMeta(fmtRelativeTime(d.last_backup_at), "", fmtLocalTime(d.last_backup_at) + " (" + d.last_backup_at + ")");
             } else if (d.last_job_status === "failed") {
-              addPill("Last run failed", "err", fmtLocalTime(d.last_job_at));
+              pushMeta("Last run failed", "meta-err", fmtLocalTime(d.last_job_at));
             }
-            addPill(d.has_restic_repo ? "Restic \u2713" : "No Restic Yet", d.has_restic_repo ? "ok" : "");
-            card.appendChild(pills);
+            metaItems.forEach((sp, idx) => {
+              if (idx > 0) {
+                const sep = document.createElement("span");
+                sep.textContent = "\u00b7";
+                sep.setAttribute("aria-hidden", "true");
+                meta.appendChild(sep);
+              }
+              meta.appendChild(sp);
+            });
+            main.appendChild(meta);
 
-            const actionRow = document.createElement("div");
-            actionRow.className = "row-between";
-
-            const blockerWrap = document.createElement("div");
-            blockerWrap.className = "row";
-            if (!d.has_backup_password) {
-              const b = document.createElement("button");
-              b.type = "button";
-              b.className = "link-pill";
-              b.textContent = "Enable encryption \u2192";
-              b.onclick = () => {
-                $("enc-device").value = d.name;
-                updateEncOverwriteVisibility();
-                switchTab("setup", { focusId: "enc-pw" });
-              };
-              blockerWrap.appendChild(b);
-            } else if (!data.restic_password_configured) {
-              const b = document.createElement("button");
-              b.type = "button";
-              b.className = "link-pill";
-              b.textContent = "Set Restic passphrase \u2192";
-              b.onclick = () => switchTab("settings", { focusId: "restic-pw" });
-              blockerWrap.appendChild(b);
+            if (!d.has_backup_password || !data.restic_password_configured) {
+              const blockerRow = document.createElement("div");
+              blockerRow.className = "device-blocker-row";
+              if (!d.has_backup_password) {
+                const b = document.createElement("button");
+                b.type = "button";
+                b.className = "inline-link-btn";
+                b.textContent = "Enable encryption \u2192";
+                b.onclick = () => {
+                  $("enc-device").value = d.name;
+                  updateEncOverwriteVisibility();
+                  switchTab("setup", { focusId: "enc-pw" });
+                };
+                blockerRow.appendChild(b);
+              } else {
+                const b = document.createElement("button");
+                b.type = "button";
+                b.className = "inline-link-btn";
+                b.textContent = "Set Restic passphrase \u2192";
+                b.onclick = () => switchTab("settings", { focusId: "restic-pw" });
+                blockerRow.appendChild(b);
+              }
+              main.appendChild(blockerRow);
             }
-            actionRow.appendChild(blockerWrap);
+            card.appendChild(main);
 
             const btnGroup = document.createElement("div");
-            btnGroup.className = "row";
+            btnGroup.className = "device-actions";
             const blockerReason = !d.has_backup_password
               ? "Enable device encryption in Pair & Setup first"
               : (!data.restic_password_configured ? "Set the Restic passphrase in Settings first" : "");
 
             const usbBtn = document.createElement("button");
             usbBtn.type = "button";
-            usbBtn.className = "sm";
-            usbBtn.textContent = "USB Backup";
+            usbBtn.className = isThisBackingUp ? "sm is-running" : "sm";
+            if (isThisBackingUp) {
+              usbBtn.innerHTML = '<span class="btn-dot"></span>Backing Up\u2026';
+            } else {
+              usbBtn.textContent = "Back Up";
+            }
             usbBtn.disabled = busy || !ready;
             usbBtn.title = busy ? "Another job is currently running" : (blockerReason || "Run encrypted backup over USB (fastest for initial backup)");
             usbBtn.onclick = async () => {
@@ -2905,8 +3605,9 @@ _INDEX_HTML = r"""<!doctype html>
             const wifiBtn = document.createElement("button");
             wifiBtn.type = "button";
             wifiBtn.className = "secondary sm";
-            wifiBtn.textContent = "Wi-Fi Backup";
+            wifiBtn.textContent = "Wi-Fi";
             wifiBtn.disabled = busy || !ready;
+            wifiBtn.setAttribute("aria-label", "Run Wi-Fi Backup");
             wifiBtn.title = busy ? "Another job is currently running" : (blockerReason || "Run encrypted backup over Wi-Fi RemotePairing");
             wifiBtn.onclick = async () => {
               try {
@@ -2918,7 +3619,7 @@ _INDEX_HTML = r"""<!doctype html>
 
             const msgBtn = document.createElement("button");
             msgBtn.type = "button";
-            msgBtn.className = "secondary sm";
+            msgBtn.className = "ghost sm";
             msgBtn.textContent = "Messages";
             msgBtn.disabled = !d.has_latest_backup && !d.has_restic_repo;
             msgBtn.title = (!d.has_latest_backup && !d.has_restic_repo)
@@ -2942,12 +3643,28 @@ _INDEX_HTML = r"""<!doctype html>
               switchTab("restore");
             };
 
+            const manageBtn = document.createElement("button");
+            manageBtn.type = "button";
+            manageBtn.className = "ghost sm";
+            manageBtn.textContent = "Manage";
+            manageBtn.onclick = () => {
+              switchTab("settings");
+              setTimeout(() => {
+                const row = $("manage-dev-" + d.name);
+                if (row) {
+                  row.classList.add("highlight");
+                  row.scrollIntoView({ behavior: "smooth", block: "center" });
+                  setTimeout(() => row.classList.remove("highlight"), 2200);
+                }
+              }, 40);
+            };
+
             btnGroup.appendChild(usbBtn);
             btnGroup.appendChild(wifiBtn);
             btnGroup.appendChild(msgBtn);
             btnGroup.appendChild(rstBtn);
-            actionRow.appendChild(btnGroup);
-            card.appendChild(actionRow);
+            btnGroup.appendChild(manageBtn);
+            card.appendChild(btnGroup);
             list.appendChild(card);
           }
         }
@@ -3036,7 +3753,7 @@ _INDEX_HTML = r"""<!doctype html>
           pill.className = "pill ok";
           pill.classList.remove("hidden");
           if (wrap) wrap.classList.remove("hidden");
-          inp.placeholder = "Saved — leave blank to keep or paste new value";
+          inp.placeholder = "Saved \u2014 leave blank to keep or paste new value";
         } else {
           pill.className = "pill hidden";
           pill.textContent = "";
@@ -3070,7 +3787,7 @@ _INDEX_HTML = r"""<!doctype html>
           toggleCb.className = "ov-toggle";
           toggleCb.checked = hasOv;
           const toggleTxt = document.createElement("span");
-          toggleTxt.innerHTML = "<strong>" + escapeHtml(d.name) + "</strong> — override global schedule";
+          toggleTxt.innerHTML = "<strong>" + escapeHtml(d.name) + "</strong> \u2014 override global schedule";
           toggleLabel.appendChild(toggleCb);
           toggleLabel.appendChild(toggleTxt);
           card.appendChild(toggleLabel);
@@ -3087,13 +3804,13 @@ _INDEX_HTML = r"""<!doctype html>
 
           fieldsWrap.innerHTML =
             '<label class="checkbox-row"><input type="checkbox" class="ov-enabled"' + (valEnabled ? " checked" : "") + '><span>Schedule enabled for this device</span></label>' +
-            '<div class="row">' +
+            '<div class="row form-stack-mobile">' +
             '<div class="field"><label>Interval (hours)</label><input type="number" class="ov-interval" min="1" max="720" value="' + escapeHtml(String(valInterval)) + '"></div>' +
             '<div class="field"><label>Window Start</label><input type="time" class="ov-start" value="' + escapeHtml(String(valStart)) + '"></div>' +
             '<div class="field"><label>Window End</label><input type="time" class="ov-end" value="' + escapeHtml(String(valEnd)) + '"></div>' +
             '</div>' +
-            '<div class="row" style="align-items:flex-end;">' +
-            '<div class="field" style="margin-bottom:0;max-width:180px;"><label>Min Battery %</label><input type="number" class="ov-bat" min="0" max="100" value="' + escapeHtml(String(valBat)) + '"></div>' +
+            '<div class="row form-stack-mobile" style="align-items:flex-end;">' +
+            '<div class="field field-narrow" style="margin-bottom:0;"><label>Min Battery %</label><input type="number" class="ov-bat" min="0" max="100" value="' + escapeHtml(String(valBat)) + '"></div>' +
             '<label class="checkbox-row" style="margin-bottom:0.35rem;"><input type="checkbox" class="ov-chg"' + (valChg ? " checked" : "") + '><span>Require charging</span></label>' +
             '</div>';
 
@@ -3153,7 +3870,7 @@ _INDEX_HTML = r"""<!doctype html>
             ? (String(ds.last_battery_percent) + "%" + (ds.last_is_charging === true ? " (charging)" : (ds.last_is_charging === false ? " (on battery)" : "")))
             : "Not probed yet";
           const skipHtml = ds.last_skip_reason
-            ? ('<div style="color:#fcd34d;margin-top:0.25rem;">Skip: ' + escapeHtml(ds.last_skip_reason) + (ds.last_skip_at_iso ? " (" + escapeHtml(fmtLocalTime(ds.last_skip_at_iso)) + ")" : "") + "</div>")
+            ? ('<div class="sched-skip">Skip: ' + escapeHtml(ds.last_skip_reason) + (ds.last_skip_at_iso ? " (" + escapeHtml(fmtLocalTime(ds.last_skip_at_iso)) + ")" : "") + "</div>")
             : "";
           const dispHtml = ds.last_dispatched_at_iso
             ? ('<div class="hint" style="margin:0.2rem 0 0;">Last scheduled run: ' + escapeHtml(fmtLocalTime(ds.last_dispatched_at_iso)) + "</div>")
@@ -3325,9 +4042,11 @@ _INDEX_HTML = r"""<!doctype html>
         try {
           const st = await api("GET", "/status");
           const wasBusy = lastBusy;
+          const prevJobId = lastStatusData && lastStatusData.current_job ? lastStatusData.current_job.job_id : null;
+          const nextJobId = st.current_job ? st.current_job.job_id : null;
           lastBusy = Boolean(st.busy);
           renderStatus(st);
-          if (lastDevicesData && wasBusy !== lastBusy) {
+          if (lastDevicesData && (wasBusy !== lastBusy || prevJobId !== nextJobId)) {
             renderDevices(lastDevicesData, lastBusy);
           }
           if (wasBusy === true && !lastBusy) {
@@ -3381,6 +4100,7 @@ _INDEX_HTML = r"""<!doctype html>
           sessionStorage.setItem(TOKEN_KEY, token);
           $("auth-card").classList.add("hidden");
           $("app").classList.remove("hidden");
+          $("main-nav").classList.remove("hidden");
           $("lock-btn").classList.remove("hidden");
           await refreshAll();
         } catch (_) {}
@@ -3407,20 +4127,26 @@ _INDEX_HTML = r"""<!doctype html>
         } catch (e) { showToast(e.message, "err"); }
       });
 
+      $("logs-toggle-btn").addEventListener("click", () => {
+        const details = $("live-log-details");
+        details.open = !details.open;
+        syncLogsToggleButton();
+      });
       $("live-log-details").addEventListener("toggle", () => {
+        syncLogsToggleButton();
         if ($("live-log-details").open) fetchJobLog();
         else stopLogPolling();
       });
       $("copy-log-btn").addEventListener("click", (ev) => {
         ev.preventDefault();
         ev.stopPropagation();
-        copyText($("live-log-pre").textContent || "", $("copy-log-btn"), "Copied \u2713");
+        copyText($("live-log-pre").textContent || "", $("copy-log-btn"), "Copied");
       });
       $("copy-pis-btn").addEventListener("click", () => {
-        copyText($("snippet-pis").textContent || "", $("copy-pis-btn"), "Copied \u2713");
+        copyText($("snippet-pis").textContent || "", $("copy-pis-btn"), "Copied");
       });
       $("copy-dhcp-btn").addEventListener("click", () => {
-        copyText($("snippet-dhcp").textContent || "", $("copy-dhcp-btn"), "Copied \u2713");
+        copyText($("snippet-dhcp").textContent || "", $("copy-dhcp-btn"), "Copied");
       });
 
       $("notif-provider").addEventListener("change", updateNotifProviderVisibility);
@@ -3754,20 +4480,24 @@ _INDEX_HTML = r"""<!doctype html>
             $("auth-card").classList.add("hidden");
             $("lock-btn").classList.add("hidden");
             $("app").classList.remove("hidden");
+            $("main-nav").classList.remove("hidden");
             refreshAll();
           } else if (token) {
             api("GET", "/status")
               .then(() => {
                 $("auth-card").classList.add("hidden");
                 $("app").classList.remove("hidden");
+                $("main-nav").classList.remove("hidden");
                 $("lock-btn").classList.remove("hidden");
                 refreshAll();
               })
               .catch(() => {
                 $("auth-card").classList.remove("hidden");
+                $("main-nav").classList.add("hidden");
               });
           } else {
             $("auth-card").classList.remove("hidden");
+            $("main-nav").classList.add("hidden");
           }
         });
     })();
