@@ -17,13 +17,12 @@ from unittest import mock
 
 import pytest
 
-from iphone_backup_worker import cli, config, inhibit, runner, server, webui
+from iphone_backup_worker import cli, config, runner, server, webui
 
 
 def _make_config(tmp_path: Path, **overrides: object) -> config.WorkerConfig:
     cfg_dir = tmp_path / "config"
     backup_root = tmp_path / "backups"
-    inhibit_file = tmp_path / "run" / "inhibit"
     restic_pass = cfg_dir / "secrets" / "restic.pass"
     devices = {
         "willy-iphone": config.DeviceConfig(
@@ -35,7 +34,6 @@ def _make_config(tmp_path: Path, **overrides: object) -> config.WorkerConfig:
     defaults: dict[str, object] = {
         "config_dir": cfg_dir,
         "backup_root": backup_root,
-        "inhibit_file": inhibit_file,
         "restic_password_file": restic_pass,
         "worker_host": "127.0.0.1",
         "worker_port": 0,
@@ -45,8 +43,6 @@ def _make_config(tmp_path: Path, **overrides: object) -> config.WorkerConfig:
         "pgid": 100,
         "passcode_wait_timeout": 300,
         "job_hard_timeout": 5400,
-        "inhibit_ttl_seconds": 1800,
-        "inhibit_refresh_seconds": 60,
     }
     defaults.update(overrides)
     return config.WorkerConfig(**defaults)  # type: ignore[arg-type]
@@ -233,78 +229,7 @@ def test_job_file_lock_contention(tmp_path: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
-# 2. inhibit.py tests
-# ---------------------------------------------------------------------------
-
-
-def test_inhibit_acquire_refresh_and_release(tmp_path: Path) -> None:
-    now = {"t": 1_700_000_000.0}
-    inh_path = tmp_path / "run" / "inhibit"
-    mgr = inhibit.SleepInhibitManager(
-        inhibit_path=inh_path,
-        tag="iphone-backup",
-        ttl_seconds=1800,
-        refresh_seconds=60,
-        time_fn=lambda: now["t"],
-    )
-    with mgr:
-        assert mgr.is_active is True
-        assert inh_path.read_text(encoding="utf-8").strip() == "1700001800 iphone-backup"
-        now["t"] += 120
-        mgr.refresh_once()
-        assert inh_path.read_text(encoding="utf-8").strip() == "1700001920 iphone-backup"
-
-    assert mgr.is_active is False
-    assert not inh_path.exists()
-
-
-def test_inhibit_preserves_foreign_indefinite_and_longer(tmp_path: Path) -> None:
-    now = 1_700_000_000.0
-    inh_path = tmp_path / "run" / "inhibit"
-    inh_path.parent.mkdir(parents=True, exist_ok=True)
-
-    # Indefinite 0 hold
-    inh_path.write_text("0 mover\n", encoding="utf-8")
-    mgr = inhibit.SleepInhibitManager(inh_path, ttl_seconds=1800, time_fn=lambda: now)
-    mgr.acquire()
-    assert inh_path.read_text(encoding="utf-8").strip() == "0 mover"
-    mgr.release()
-    assert inh_path.read_text(encoding="utf-8").strip() == "0 mover"
-
-    # Longer foreign TTL
-    inh_path.write_text("1700005000 parity-check\n", encoding="utf-8")
-    mgr.acquire()
-    assert inh_path.read_text(encoding="utf-8").strip() == "1700005000 parity-check"
-    mgr.release()
-    assert inh_path.read_text(encoding="utf-8").strip() == "1700005000 parity-check"
-
-
-def test_inhibit_saves_and_restores_shorter_foreign_and_respects_takeover(tmp_path: Path) -> None:
-    now = {"t": 1_700_000_000.0}
-    inh_path = tmp_path / "run" / "inhibit"
-    inh_path.parent.mkdir(parents=True, exist_ok=True)
-    inh_path.write_text("1700000600 plex-stream\n", encoding="utf-8")
-
-    mgr = inhibit.SleepInhibitManager(inh_path, ttl_seconds=1800, time_fn=lambda: now["t"])
-    mgr.acquire()
-    assert inh_path.read_text(encoding="utf-8").strip() == "1700001800 iphone-backup"
-    assert mgr.saved_foreign is not None
-    assert mgr.saved_foreign.source == "plex-stream"
-
-    # Released while saved foreign is still unexpired -> restored
-    now["t"] = 1_700_000_300.0
-    mgr.release()
-    assert inh_path.read_text(encoding="utf-8").strip() == "1700000600 plex-stream"
-
-    # If a foreign tag overwrites the file mid-job, release() never deletes it
-    mgr.acquire()
-    inh_path.write_text("1700001000 manual\n", encoding="utf-8")
-    mgr.release()
-    assert inh_path.read_text(encoding="utf-8").strip() == "1700001000 manual"
-
-
-# ---------------------------------------------------------------------------
-# 3. runner.py tests
+# 2. runner.py tests
 # ---------------------------------------------------------------------------
 
 
@@ -944,27 +869,13 @@ def test_cli_enable_encryption_in_process_no_argv_secret(
     assert saved_devices["willy-iphone"].encryption_enabled is True
 
 
-def test_cli_usb_backup_and_export_only_lock_and_inhibit(
+def test_cli_usb_backup_and_export_only_lock(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     cfg = _make_config(tmp_path)
     _seed_secrets(cfg)
     monkeypatch.setattr(cli.WorkerConfig, "from_env", classmethod(lambda cls: cfg))
     monkeypatch.setattr(cli.getpass, "getpass", lambda _p: "ephemeral-ios-pw")
-
-    inhibit_events: list[str] = []
-
-    class _SpyInhibit:
-        def __init__(self, **_kwargs: object) -> None:
-            pass
-
-        def acquire(self) -> None:
-            inhibit_events.append("acquire")
-
-        def release(self) -> None:
-            inhibit_events.append("release")
-
-    monkeypatch.setattr(cli, "SleepInhibitManager", _SpyInhibit)
 
     class _FakeCliRunner:
         def __init__(self, _cfg: config.WorkerConfig) -> None:
@@ -1004,15 +915,16 @@ def test_cli_usb_backup_and_export_only_lock_and_inhibit(
 
     monkeypatch.setattr(cli, "BackupRunner", _FakeCliRunner)
 
-    # Even on failure, inhibit is released in finally and lock is released
+    # Even on failure, lock is released cleanly
     rc_usb = cli.main(["usb-backup", "--name", "willy-iphone"])
     assert rc_usb == 1
-    assert inhibit_events == ["acquire", "release"]
+    with config.acquire_job_lock(cfg.job_lock_path):
+        pass
 
-    inhibit_events.clear()
     rc_exp = cli.main(["export-only", "--name", "willy-iphone", "--with-restic"])
     assert rc_exp == 0
-    assert inhibit_events == ["acquire", "release"]
+    with config.acquire_job_lock(cfg.job_lock_path):
+        pass
 
     # Contention check: external lock blocks export-only cleanly
     stderr_buf = io.StringIO()
@@ -3812,7 +3724,7 @@ def test_notification_default_http_post_supports_url_userinfo(tmp_path: Path) ->
         cap_thread.join(timeout=2.0)
 
 
-def test_webui_mobile_topbar_no_overlap_with_inhibit_and_lock(tmp_path: Path) -> None:
+def test_webui_mobile_topbar_no_overlap_with_status_and_lock(tmp_path: Path) -> None:
     """Regression: 390x844 mobile topbar brand and action pills must never overlap."""
     chrome = shutil.which("google-chrome")
     if chrome is None:
@@ -3832,7 +3744,6 @@ window.fetch = async (url) => {
     data = {
       state: "busy",
       busy: true,
-      inhibit_active: true,
       configured_devices: ["willy-iphone"],
       current_job: {
         job_id: "job-1",
@@ -3886,7 +3797,7 @@ window.addEventListener("load", () => {
     );
     const check = () => {
       const brand = rect(".brand-lockup h1");
-      const items = ["#health-pill", "#inhibit-pill", "#theme-toggle-btn", "#lock-btn"];
+      const items = ["#health-pill", "#theme-toggle-btn", "#lock-btn"];
       const hits = [];
       for (const sel of items) {
         const box = rect(sel);
@@ -3942,9 +3853,9 @@ window.addEventListener("load", () => {
     res1 = data["res1"]
     res2 = data["res2"]
     assert not res1["overflowX"]
-    assert res1["hits"] == [], f"Mobile topbar overlap with inhibit active: {res1['hits']}"
+    assert res1["hits"] == [], f"Mobile topbar overlap with status pill: {res1['hits']}"
     assert not res2["overflowX"]
-    assert res2["hits"] == [], f"Mobile topbar overlap with inhibit + lock: {res2['hits']}"
+    assert res2["hits"] == [], f"Mobile topbar overlap with status + lock: {res2['hits']}"
 
 
 def test_smart_scheduler_wake_catchup_retry_loops_and_notifications(tmp_path: Path) -> None:
@@ -4213,6 +4124,152 @@ def test_smart_scheduler_wake_catchup_retry_loops_and_notifications(tmp_path: Pa
         assert get_payload["settings"]["scheduler"]["passcode_retry_minutes"] == 2
         assert get_payload["settings"]["scheduler"]["unreachable_retry_minutes"] == 180
     finally:
+        srv.scheduler.stop(timeout=2.0)
+        srv.shutdown()
+        srv.server_close()
+        thread.join(timeout=2.0)
+
+
+def test_activity_api_unauthenticated_idle_busy_onboarding_and_external_lock(
+    tmp_path: Path,
+) -> None:
+    cfg = _make_config(tmp_path, bypass_local_auth=False)
+    job_started = threading.Event()
+    release_job = threading.Event()
+
+    class _BlockingRunner:
+        def run_backup_job(self, device: config.DeviceConfig, job_id: str, **_kw: object) -> object:
+            job_started.set()
+            release_job.wait(timeout=5.0)
+            return runner.JobResult(
+                job_id=job_id,
+                device=device.name,
+                status="succeeded",
+                error_code=None,
+                error_message=None,
+                started_at="2027-01-02T00:00:00Z",
+                finished_at="2027-01-02T00:00:05Z",
+                duration_seconds=5,
+                stage="done",
+                backup_bytes=1234,
+            )
+
+    mgr = server.JobManager(cfg, runner=_BlockingRunner())  # type: ignore[arg-type]
+    srv = server.create_server(cfg, host="127.0.0.1", port=0, manager=mgr)
+    port = srv.server_address[1]
+    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread.start()
+
+    def _get_activity() -> tuple[int, str | None, dict[str, object]]:
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        try:
+            conn.request("GET", "/api/activity")
+            resp = conn.getresponse()
+            raw = resp.read().decode("utf-8")
+            return resp.status, resp.getheader("Cache-Control"), json.loads(raw)
+        finally:
+            conn.close()
+
+    try:
+        # 1. GET /status still requires auth while GET /api/activity is unauthenticated & no-store
+        st_status_unauth, _ = _http_req(port, "GET", "/status", token=None)
+        assert st_status_unauth == 401
+
+        st_status, status_body = _http_req(port, "GET", "/status", token=cfg.worker_auth_token)
+        assert st_status == 200
+        assert "inhibit_active" not in status_body
+
+        code, cc, act = _get_activity()
+        assert code == 200
+        assert cc == "no-store"
+        assert act == {
+            "active": False,
+            "state": "idle",
+            "activity": None,
+            "stage": None,
+            "started_at": None,
+            "duration_seconds": None,
+        }
+
+        # 2. Active backup job reports busy without leaking device name or job_id
+        st_bak, bak_body = _http_req(
+            port,
+            "POST",
+            "/backup",
+            token=cfg.worker_auth_token,
+            body=json.dumps({"device": "willy-iphone"}).encode("utf-8"),
+        )
+        assert st_bak == 202
+        assert job_started.wait(timeout=3.0)
+
+        code, cc, act = _get_activity()
+        assert code == 200
+        assert cc == "no-store"
+        assert act["active"] is True
+        assert act["state"] == "busy"
+        assert act["activity"] == "backup"
+        assert isinstance(act["stage"], str)
+        assert isinstance(act["started_at"], str)
+        assert isinstance(act["duration_seconds"], int) and act["duration_seconds"] >= 0
+        raw_act = json.dumps(act)
+        assert "willy-iphone" not in raw_act
+        assert str(bak_body["job_id"]) not in raw_act
+
+        release_job.set()
+        mgr.shutdown(wait_timeout=5.0)
+
+        # 3. Onboarding action reports activity="onboarding" and stage=action_name
+        onb_entered = threading.Event()
+        onb_release = threading.Event()
+
+        def _hold_onboarding() -> None:
+            onb_entered.set()
+            onb_release.wait(timeout=5.0)
+
+        onb_thread = threading.Thread(
+            target=mgr.run_onboarding_action,
+            args=("pair", _hold_onboarding),
+            daemon=True,
+        )
+        onb_thread.start()
+        assert onb_entered.wait(timeout=3.0)
+        code, _, act = _get_activity()
+        assert code == 200
+        assert act == {
+            "active": True,
+            "state": "busy",
+            "activity": "onboarding",
+            "stage": "pair",
+            "started_at": None,
+            "duration_seconds": None,
+        }
+        onb_release.set()
+        onb_thread.join(timeout=3.0)
+
+        # 4. External /config/.job.lock holder reports holder name without leaking device/job_id
+        with config.acquire_job_lock(
+            cfg.job_lock_path,
+            metadata={"holder": "usb-backup", "device": "willy-iphone", "job_id": "secret-job"},
+        ):
+            code, _, act = _get_activity()
+            assert code == 200
+            assert act == {
+                "active": True,
+                "state": "busy",
+                "activity": "usb-backup",
+                "stage": None,
+                "started_at": None,
+                "duration_seconds": None,
+            }
+            assert "willy-iphone" not in json.dumps(act)
+            assert "secret-job" not in json.dumps(act)
+
+        code, _, act = _get_activity()
+        assert code == 200
+        assert act["active"] is False
+        assert act["state"] == "idle"
+    finally:
+        release_job.set()
         srv.scheduler.stop(timeout=2.0)
         srv.shutdown()
         srv.server_close()

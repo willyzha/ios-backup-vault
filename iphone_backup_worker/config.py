@@ -77,7 +77,6 @@ class WorkerConfig:
 
     config_dir: Path = Path("/config")
     backup_root: Path = Path("/mnt/user/backups/iphone")
-    inhibit_file: Path = Path("/var/run/sleep.wake.manager/inhibit")
     restic_password_file: Path = Path("/config/secrets/restic.pass")
     worker_host: str = "0.0.0.0"
     worker_port: int = 9872
@@ -88,8 +87,6 @@ class WorkerConfig:
     pgid: int = 100
     passcode_wait_timeout: int = 300
     job_hard_timeout: int = 5400
-    inhibit_ttl_seconds: int = 1800
-    inhibit_refresh_seconds: int = 60
     restic_keep_daily: int = 7
     restic_keep_weekly: int = 4
     restic_keep_monthly: int = 12
@@ -144,7 +141,6 @@ class WorkerConfig:
         env = environ if environ is not None else os.environ
         config_dir = Path(env.get("CONFIG_DIR", "/config"))
         backup_root = Path(env.get("BACKUP_ROOT", "/mnt/user/backups/iphone"))
-        inhibit_file = Path(env.get("INHIBIT_FILE", "/var/run/sleep.wake.manager/inhibit"))
         default_restic_pass = config_dir / "secrets" / "restic.pass"
         restic_password_file = Path(env.get("RESTIC_PASSWORD_FILE", str(default_restic_pass)))
 
@@ -169,7 +165,6 @@ class WorkerConfig:
         return cls(
             config_dir=config_dir,
             backup_root=backup_root,
-            inhibit_file=inhibit_file,
             restic_password_file=restic_password_file,
             worker_host=env.get("WORKER_HOST", "0.0.0.0"),
             worker_port=_env_int(env, "WORKER_PORT", 9872),
@@ -180,8 +175,6 @@ class WorkerConfig:
             pgid=_env_int(env, "PGID", 100),
             passcode_wait_timeout=_env_int(env, "PASSCODE_WAIT_TIMEOUT", 300),
             job_hard_timeout=_env_int(env, "JOB_HARD_TIMEOUT", 5400),
-            inhibit_ttl_seconds=_env_int(env, "INHIBIT_TTL_SECONDS", 1800),
-            inhibit_refresh_seconds=_env_int(env, "INHIBIT_REFRESH_SECONDS", 60),
             restic_keep_daily=_env_int(env, "RESTIC_KEEP_DAILY", 7),
             restic_keep_weekly=_env_int(env, "RESTIC_KEEP_WEEKLY", 4),
             restic_keep_monthly=_env_int(env, "RESTIC_KEEP_MONTHLY", 12),

@@ -11,7 +11,7 @@
   <Project>https://github.com/willyzha/ios-backup-vault</Project>
   <ReadMe>https://github.com/willyzha/ios-backup-vault/blob/main/README.md</ReadMe>
   <Overview>
-    iOS Backup Vault — zero-stored-password encrypted iPhone/iPad backups, ephemeral Messages viewer with on-the-fly HEIC→JPEG transcoding, deduplicated Restic snapshot time-travel, guided USB restore, optional built-in automated scheduler with battery/charging guard, and webhook notifications. Runs job-scoped Wi-Fi RemotePairing backups via pymobiledevice3 and coordinates sleep inhibition with unraid-sleep-wake-manager.
+    iOS Backup Vault — zero-stored-password encrypted iPhone/iPad backups, ephemeral Messages viewer with on-the-fly HEIC→JPEG transcoding, deduplicated Restic snapshot time-travel, guided USB restore, optional built-in automated scheduler with battery/charging guard, and webhook notifications. Runs job-scoped Wi-Fi RemotePairing backups via pymobiledevice3 and exposes a generic GET /api/activity endpoint for external sleep inhibitors and monitoring.
   </Overview>
   <Category>Backup: Tools:</Category>
   <WebUI>http://[IP]:9872/</WebUI>
@@ -22,8 +22,6 @@
   <Config Name="Appdata Storage (Config)" Target="/config" Default="/mnt/user/appdata/ios-backup-vault" Mode="rw" Description="Persistent storage on Unraid for lockdown records, RemotePairing credentials, devices.json, settings.json, and 0600 encryption secrets. Existing iphone-backup-worker users can point this to their existing appdata path." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/ios-backup-vault</Config>
 
   <Config Name="Backup Root Directory (Unraid Share)" Target="/mnt/user/backups/iphone" Default="/mnt/user/backups/iphone" Mode="rw" Description="Unraid share path where per-device latest backups, staged restores, and restic repositories are stored." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/backups/iphone</Config>
-
-  <Config Name="Sleep Wake Manager Inhibit Dir" Target="/var/run/sleep.wake.manager" Default="/var/run/sleep.wake.manager" Mode="rw" Description="Optional host directory used by unraid-sleep-wake-manager to prevent S3 sleep while a backup job is active." Type="Path" Display="always" Required="false" Mask="false">/var/run/sleep.wake.manager</Config>
 
   <Config Name="USB Bus (Hot-Plug)" Target="/dev/bus/usb" Default="/dev/bus/usb" Mode="rw" Description="Pass host USB bus into the container so plugged-in iPhones/iPads appear live for pairing and USB backups without restarting." Type="Path" Display="always" Required="false" Mask="false">/dev/bus/usb</Config>
 

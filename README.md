@@ -72,8 +72,7 @@ Open `http://<host-ip>:9872/` in your browser to access the 5-tab Web UI (**Dash
    - **Network Type**: `Host` (`--network=host`)
    - **Privileged**: `ON`
    - **Appdata (`/config`)**: `/mnt/user/appdata/ios-backup-vault` *(existing `iphone-backup-worker` users can point `/config` to their existing appdata directory)*
-   - **Backups (`/mnt/user/backups/iphone`)**: `/mnt/user/backups/iphone`
-   - **Sleep Inhibit (`/var/run/sleep.wake.manager`)**: optional mount for `unraid-sleep-wake-manager` (`PUID=99`, `PGID=100` for Unraid `nobody:users`)
+   - **Backups (`/mnt/user/backups/iphone`)**: `/mnt/user/backups/iphone` (`PUID=99`, `PGID=100` for Unraid `nobody:users`)
    - **`WORKER_AUTH_TOKEN`**: optional strong random secret (`openssl rand -hex 32`) when `BYPASS_LOCAL_AUTH=false` or when using an external coordinator
 4. Apply and start the container, then verify:
    ```bash
@@ -127,7 +126,7 @@ All scheduling and alerting features are configured in the Web UI **Settings** t
   - General backup/restic failures: backs off for `60m`; cancelled jobs cool down for `15m`.
   - Scheduled `passcode_timeout` and `device_unreachable` retries suppress noisy `failure` webhook notifications while `scheduler.enabled` is true.
 - **Pre-Backup Battery & Charging Guard**: Queries `com.apple.mobile.battery` over usbmux/RemotePairing before scheduled Wi-Fi runs. Configure minimum battery percentage (`min_battery_percent`) and/or **Require Charging / External Power** (`require_charging`). If conditions aren't met (or the device is unreachable), the scheduled run is skipped cleanly with a cooldown and recorded in scheduler status—while manual **Back Up Now** (`POST /backup`) runs immediately.
-- **Single-Flight & Sleep-Inhibit Safe**: Scheduled backups share `/config/.job.lock` and `/var/run/sleep.wake.manager/inhibit` (`iphone-backup`) with manual and API-triggered jobs.
+- **Single-Flight Safe**: Scheduled backups share `/config/.job.lock` with manual, CLI, and API-triggered jobs, and live busy/idle state is exposed on `GET /api/activity`.
 
 ### Webhook / Notification Dispatcher
 - **Supported Providers**: **Discord** (rich embeds), **Telegram** (Bot API), **Ntfy** (with optional Bearer token), and **Generic JSON** webhook (with optional `X-Webhook-Signature: sha256=...` HMAC).
@@ -155,13 +154,35 @@ Only disable **Messages in iCloud** on an iPhone/iPad **after** verifying that l
 Standalone users running the built-in scheduler do not need any of the setup below. Expand the sections below if you run Unraid or trigger backups from an external orchestrator (such as Home Assistant, cron, or a Wake-on-LAN controller).
 
 <details>
-<summary><b>Unraid SMB Share &amp; Sleep-Inhibit Notes</b></summary>
+<summary><b>Unraid SMB Share Notes</b></summary>
 
 Create an Unraid share (e.g. `/mnt/user/backups`) with an `iphone` subdirectory (`/mnt/user/backups/iphone`):
 - **Access mode**: **SMB-only** browsing (**Export: Yes**, **Security: Private** or **Secure**).
 - **Parity / Storage**: Local Unraid array parity only. Keep `/config/secrets/restic.pass` local to Unraid.
 - **Permissions**: The container applies `PUID=99` (`nobody`) and `PGID=100` (`users`) to `/mnt/user/backups/iphone/<device>` after each backup or snapshot staging run so Finder / Apple Devices can access staged `restores/<short_id>/<udid>/` folders cleanly over SMB.
-- **Sleep Inhibition**: Mount `/var/run/sleep.wake.manager:/var/run/sleep.wake.manager`. While jobs run, the worker writes `<unix_ts> iphone-backup` to `/var/run/sleep.wake.manager/inhibit`, preserving foreign tags and clearing on completion so `unraid-sleep-wake-manager` can sleep the server normally.
+
+</details>
+
+<details>
+<summary><b>External Sleep Inhibitor / Activity Check (<code>GET /api/activity</code>)</b></summary>
+
+No host inhibit-file bind mount is required. Any external sleep inhibitor, NAS power script, or Home Assistant sensor can poll the unauthenticated, zero-secret `GET /api/activity` endpoint (`Cache-Control: no-store`):
+
+```bash
+curl -fsS "http://<host>:9872/api/activity"
+```
+
+Idle response:
+```json
+{"active": false, "state": "idle", "activity": null, "stage": null, "started_at": null, "duration_seconds": null}
+```
+
+Busy response (never exposes device names, job IDs, or secrets):
+```json
+{"active": true, "state": "busy", "activity": "backup", "stage": "backup", "started_at": "2027-01-02T08:00:00Z", "duration_seconds": 42}
+```
+
+External CLI commands (`usb-backup`, `export-only`) holding `/config/.job.lock` are also reported as `active: true` with `activity` set to the lock holder name (e.g., `"usb-backup"`).
 
 </details>
 
@@ -206,6 +227,7 @@ By default `BYPASS_LOCAL_AUTH=true` allows passwordless Web UI and API access fr
 - **Unauthenticated static & health routes**:
   - `GET /` — static Web UI shell (zero embedded secrets)
   - `GET /health` -> `200 {"status": "ok"}`
+  - `GET /api/activity` -> `200` non-sensitive `{active, state, activity, stage, started_at, duration_seconds}` for external sleep inhibitors and monitoring (`Cache-Control: no-store`)
   - `GET /favicon.ico`, `GET /favicon.svg`, `GET /apple-touch-icon.png`, `GET /assets/icon.png` -> bundled icon assets (`Cache-Control: public, max-age=86400`)
 - **Worker & Device Management**:
   - `GET /status` -> worker state, active/last job, and history

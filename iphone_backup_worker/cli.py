@@ -27,7 +27,6 @@ from iphone_backup_worker.config import (
     validate_device_name,
     write_secret_file,
 )
-from iphone_backup_worker.inhibit import SleepInhibitManager
 from iphone_backup_worker.runner import BackupRunner, make_job_id
 from iphone_backup_worker.server import run_server
 
@@ -321,24 +320,14 @@ def _cmd_usb_backup(args: argparse.Namespace, config: WorkerConfig) -> int:
             config.job_lock_path,
             metadata={"holder": "usb-backup", "device": name, "job_id": job_id},
         ):
-            inhibit = SleepInhibitManager(
-                inhibit_path=config.inhibit_file,
-                tag="iphone-backup",
-                ttl_seconds=config.inhibit_ttl_seconds,
-                refresh_seconds=config.inhibit_refresh_seconds,
-            )
             runner = BackupRunner(config)
             cancel_event = threading.Event()
-            inhibit.acquire()
-            try:
-                result = runner.run_backup_job(
-                    device=device,
-                    job_id=job_id,
-                    cancel_event=cancel_event,
-                    usb_mode=True,
-                )
-            finally:
-                inhibit.release()
+            result = runner.run_backup_job(
+                device=device,
+                job_id=job_id,
+                cancel_event=cancel_event,
+                usb_mode=True,
+            )
     except JobLockError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
@@ -379,27 +368,17 @@ def _cmd_export_only(args: argparse.Namespace, config: WorkerConfig) -> int:
             config.job_lock_path,
             metadata={"holder": "export-only", "device": name, "job_id": job_id},
         ):
-            inhibit = SleepInhibitManager(
-                inhibit_path=config.inhibit_file,
-                tag="iphone-backup",
-                ttl_seconds=config.inhibit_ttl_seconds,
-                refresh_seconds=config.inhibit_refresh_seconds,
-            )
             runner = BackupRunner(config)
             cancel_event = threading.Event()
-            inhibit.acquire()
-            try:
-                result = runner.run_export_only(
-                    device_name=name,
-                    job_id=job_id,
-                    cancel_event=cancel_event,
-                    password=password,
-                    output_dir=output_dir,
-                    with_restic=args.with_restic,
-                    udid=udid,
-                )
-            finally:
-                inhibit.release()
+            result = runner.run_export_only(
+                device_name=name,
+                job_id=job_id,
+                cancel_event=cancel_event,
+                password=password,
+                output_dir=output_dir,
+                with_restic=args.with_restic,
+                udid=udid,
+            )
     except JobLockError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1

@@ -1504,7 +1504,6 @@ _INDEX_HTML = r"""<!doctype html>
       </div>
       <div class="topbar-actions">
         <span id="health-pill" class="status-indicator" title="Checking worker health" aria-label="Checking worker health">Checking…</span>
-        <span id="inhibit-pill" class="status-indicator warn hidden" title="Sleep inhibition active">Sleep Inhibit</span>
         <button id="theme-toggle-btn" class="theme-btn" type="button" aria-label="Toggle light or dark theme" title="Toggle light or dark theme">
           <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <circle cx="12" cy="12" r="4"></circle>
@@ -1609,7 +1608,7 @@ _INDEX_HTML = r"""<!doctype html>
         <section id="msg-locked-card" class="card">
           <h2>Unlock Messages Viewer</h2>
           <div class="callout info">
-            <strong>Zero-stored-password mode:</strong> Your iOS backup password is never saved on Unraid and no plaintext HTML archive sits on disk. Unlocking keeps a decrypted copy only in a private temporary session folder (auto-locked after 30 minutes of inactivity or when you click <strong>Lock Messages</strong>).
+            <strong>Zero-stored-password mode:</strong> Your iOS backup password is never saved on this server and no plaintext HTML archive sits on disk. Unlocking keeps a decrypted copy only in a private temporary session folder (auto-locked after 30 minutes of inactivity or when you click <strong>Lock Messages</strong>).
           </div>
           <form id="msg-unlock-form">
             <input type="text" name="username" value="ios-messages-viewer" autocomplete="username" class="sr-only" tabindex="-1" aria-hidden="true">
@@ -1707,7 +1706,7 @@ _INDEX_HTML = r"""<!doctype html>
             <button id="stage-snapshot-btn" class="secondary sm" type="button">Stage Selected Snapshot</button>
           </div>
           <p class="hint">
-            Restores a full encrypted Restic snapshot into <code>&lt;device&gt;/restores/&lt;short_id&gt;/&lt;udid&gt;/</code> with Unraid SMB ownership so macOS Finder or Windows Apple Devices can restore directly over USB.
+            Restores a full encrypted Restic snapshot into <code>&lt;device&gt;/restores/&lt;short_id&gt;/&lt;udid&gt;/</code> with configured SMB ownership (<code>PUID</code>/<code>PGID</code>) so macOS Finder or Windows Apple Devices can restore directly over USB.
           </p>
           <div id="staged-list"><p class="hint" style="margin:0;">No staged restore folders.</p></div>
         </section>
@@ -1715,7 +1714,7 @@ _INDEX_HTML = r"""<!doctype html>
         <section class="card">
           <h2>Guided USB Restore</h2>
           <div class="callout warn">
-            <strong>Important:</strong> USB restore requires a direct USB cable to this Unraid server, <strong>Find My iPhone turned OFF</strong>, and will reboot the device. Selective modes use the same <code>mobilebackup2</code> protocol as iMazing and <strong>overwrite</strong> (do not merge) the selected database. Your <code>latest/</code> backup is never modified.
+            <strong>Important:</strong> USB restore requires a direct USB cable to this server, <strong>Find My iPhone turned OFF</strong>, and will reboot the device. Selective modes use the same <code>mobilebackup2</code> protocol as iMazing and <strong>overwrite</strong> (do not merge) the selected database. Your <code>latest/</code> backup is never modified.
           </div>
           <form id="restore-form">
             <input type="text" name="username" value="ios-usb-restore" autocomplete="username" class="sr-only" tabindex="-1" aria-hidden="true">
@@ -1751,7 +1750,7 @@ _INDEX_HTML = r"""<!doctype html>
 
             <div class="checklist-box">
               <strong style="font-size:0.85rem;">Pre-Restore Safety Checklist</strong>
-              <label class="checkbox-row"><input class="restore-check" type="checkbox"><span>iPhone/iPad is plugged into Unraid via USB cable and unlocked</span></label>
+              <label class="checkbox-row"><input class="restore-check" type="checkbox"><span>iPhone/iPad is plugged into this server via USB cable and unlocked</span></label>
               <label class="checkbox-row"><input class="restore-check" type="checkbox"><span>Find My iPhone is turned <strong>OFF</strong> on the device</span></label>
               <label class="checkbox-row"><input class="restore-check" type="checkbox"><span>This device is already trusted/paired with this worker</span></label>
               <label class="checkbox-row"><input class="restore-check" type="checkbox"><span>I understand the device will reboot and selected data will be overwritten</span></label>
@@ -1813,7 +1812,7 @@ _INDEX_HTML = r"""<!doctype html>
           <section class="card">
             <h2>Step 2 — Enable Encrypted Backups</h2>
             <p class="hint">
-              Turns on iOS backup encryption over USB. <strong>Zero-stored-password mode:</strong> this password is <em>never</em> saved on Unraid — keep it in your password manager to unlock Messages or restore later.
+              Turns on iOS backup encryption over USB. <strong>Zero-stored-password mode:</strong> this password is <em>never</em> saved on this server — keep it in your password manager to unlock Messages or restore later.
             </p>
             <form id="enc-form">
               <input type="text" name="username" value="ios-backup-encryption" autocomplete="username" class="sr-only" tabindex="-1" aria-hidden="true">
@@ -2186,6 +2185,11 @@ _INDEX_HTML = r"""<!doctype html>
             <p class="hint">
               Use these helpers if triggering backups from an external orchestrator (Home Assistant, cron, or Wake-on-LAN controller) while keeping the built-in scheduler disabled.
             </p>
+            <div class="code-head">
+              <h3>Check Worker Activity / Sleep Inhibitor (<code>GET /api/activity</code>)</h3>
+              <button id="copy-activity-btn" class="secondary sm" type="button">Copy</button>
+            </div>
+            <pre id="snippet-activity" class="mono">curl -fsS "http://&lt;host&gt;:9872/api/activity"</pre>
             <div class="code-head">
               <h3>Trigger Wi-Fi Backup (<code>POST /backup</code>)</h3>
               <button id="copy-api-btn" class="secondary sm" type="button">Copy</button>
@@ -3004,14 +3008,6 @@ _INDEX_HTML = r"""<!doctype html>
 
       function renderStatus(st) {
         lastStatusData = st;
-        const inhibit = $("inhibit-pill");
-        if (st.inhibit_active) {
-          inhibit.textContent = "Sleep Inhibit";
-          inhibit.className = "status-indicator warn";
-          inhibit.classList.remove("hidden");
-        } else {
-          inhibit.classList.add("hidden");
-        }
 
         const box = $("job-status");
         const track = $("status-progress-track");
@@ -3685,14 +3681,16 @@ _INDEX_HTML = r"""<!doctype html>
 
         renderManageDevices(data, busy);
 
+        const originUrl = (window.location && window.location.origin && window.location.origin.indexOf("http") === 0)
+          ? window.location.origin
+          : "http://<host>:9872";
+        $("snippet-activity").textContent = 'curl -fsS "' + originUrl + '/api/activity"';
+
         const devsAll = Array.isArray(data.devices) ? data.devices : [];
         if (!devsAll.length) {
           $("snippet-api").textContent = "# Pair a device above to generate a POST /backup cURL example";
           $("snippet-devices-env").textContent = "# Pair a device above to generate DEVICES=...";
         } else {
-          const originUrl = (window.location && window.location.origin && window.location.origin.indexOf("http") === 0)
-            ? window.location.origin
-            : "http://<host>:9872";
           $("snippet-api").textContent = devsAll.map((d) => {
             return 'curl -fsS -X POST "' + originUrl + '/backup" \\\n  -H "Authorization: Bearer <WORKER_AUTH_TOKEN>" \\\n  -H "Content-Type: application/json" \\\n  -d \'{"device":"' + d.name + '","usb_mode":false}\'';
           }).join("\n\n");
@@ -4208,6 +4206,9 @@ _INDEX_HTML = r"""<!doctype html>
         ev.preventDefault();
         ev.stopPropagation();
         copyText($("live-log-pre").textContent || "", $("copy-log-btn"), "Copied");
+      });
+      $("copy-activity-btn").addEventListener("click", () => {
+        copyText($("snippet-activity").textContent || "", $("copy-activity-btn"), "Copied");
       });
       $("copy-api-btn").addEventListener("click", () => {
         copyText($("snippet-api").textContent || "", $("copy-api-btn"), "Copied");

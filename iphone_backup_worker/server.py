@@ -36,7 +36,6 @@ from iphone_backup_worker.config import (
     save_settings,
     validate_device_name,
 )
-from iphone_backup_worker.inhibit import SleepInhibitManager
 from iphone_backup_worker.notifications import (
     NotificationDispatcher,
     NotificationError,
@@ -141,22 +140,16 @@ class JobManager:
         self,
         config: WorkerConfig,
         runner: BackupRunner | None = None,
-        inhibit_manager: SleepInhibitManager | None = None,
         on_job_finished: Callable[[JobResult, str], None] | None = None,
     ) -> None:
         self.config = config
         self.runner = runner or BackupRunner(config)
-        self.inhibit_manager = inhibit_manager or SleepInhibitManager(
-            inhibit_path=config.inhibit_file,
-            tag="iphone-backup",
-            ttl_seconds=config.inhibit_ttl_seconds,
-            refresh_seconds=config.inhibit_refresh_seconds,
-        )
         self._on_job_finished = on_job_finished
         self._server_job_hook: Callable[[JobResult, str], None] | None = None
 
         self._lock = threading.Lock()
         self._current_job: JobResult | None = None
+        self._current_job_type: str | None = None
         self._last_job: JobResult | None = None
         self._cancel_event: threading.Event | None = None
         self._worker_thread: threading.Thread | None = None
@@ -313,7 +306,54 @@ class JobManager:
             "current_job": current,
             "last_job": last,
             "configured_devices": devices,
-            "inhibit_active": self.inhibit_manager.is_active,
+        }
+
+    def get_activity(self) -> dict[str, Any]:
+        """Return non-sensitive activity status for external sleep inhibitors and monitors."""
+        with self._lock:
+            if self._current_job is not None:
+                elapsed = (
+                    max(0, int(time.monotonic() - self._job_started_mono))
+                    if self._job_started_mono is not None
+                    else self._current_job.duration_seconds
+                )
+                return {
+                    "active": True,
+                    "state": "busy",
+                    "activity": self._current_job_type or "backup",
+                    "stage": self._current_job.stage,
+                    "started_at": self._current_job.started_at,
+                    "duration_seconds": elapsed,
+                }
+            if self._onboarding_active is not None:
+                return {
+                    "active": True,
+                    "state": "busy",
+                    "activity": "onboarding",
+                    "stage": self._onboarding_active,
+                    "started_at": None,
+                    "duration_seconds": None,
+                }
+
+        flock = JobFileLock(self.config.job_lock_path)
+        if flock.acquire():
+            flock.release()
+            return {
+                "active": False,
+                "state": "idle",
+                "activity": None,
+                "stage": None,
+                "started_at": None,
+                "duration_seconds": None,
+            }
+        holder = str(flock.read_metadata().get("holder") or "external").strip() or "external"
+        return {
+            "active": True,
+            "state": "busy",
+            "activity": holder,
+            "stage": None,
+            "started_at": None,
+            "duration_seconds": None,
         }
 
     def start_backup(
@@ -401,6 +441,7 @@ class JobManager:
                     "line": f"Queued {mode_label} for {device.name}",
                 }
             )
+            self._current_job_type = "export" if export_only else "backup"
             self._current_job = JobResult(
                 job_id=job_id,
                 device=device.name,
@@ -489,6 +530,7 @@ class JobManager:
                     ),
                 }
             )
+            self._current_job_type = "stage"
             self._current_job = JobResult(
                 job_id=job_id,
                 device=device.name,
@@ -603,6 +645,7 @@ class JobManager:
                     "line": f"Queued {mode} USB restore for {device.name} from '{clean_snap}'",
                 }
             )
+            self._current_job_type = "restore"
             self._current_job = JobResult(
                 job_id=job_id,
                 device=device.name,
@@ -661,7 +704,6 @@ class JobManager:
     ) -> None:
         result: JobResult | None = None
         try:
-            self.inhibit_manager.acquire()
             result = fn()
         except Exception as exc:
             logger.exception("Unhandled error in worker thread for %s", job_id)
@@ -691,47 +733,43 @@ class JobManager:
                 except Exception:
                     pass
             try:
-                self.inhibit_manager.release()
+                file_lock.release()
             finally:
-                try:
-                    file_lock.release()
-                finally:
-                    history_snapshot: list[dict[str, Any]] | None = None
-                    with self._lock:
-                        if result is not None:
-                            self._last_job = result
-                            self._history = [result.to_dict(), *self._history][
-                                :_MAX_HISTORY_ENTRIES
-                            ]
-                            history_snapshot = [dict(item) for item in self._history]
-                            if self._job_log_id == job_id:
-                                summary = f"Job {result.status}"
-                                if result.error_code:
-                                    summary += f" ({result.error_code})"
-                                if result.error_message:
-                                    summary += f": {result.error_message}"
-                                self._job_logs.append(
-                                    {
-                                        "ts": utc_now_iso(),
-                                        "stage": result.stage,
-                                        "line": summary[:300],
-                                    }
-                                )
-                        self._current_job = None
-                        self._cancel_event = None
-                        self._active_file_lock = None
-                        self._worker_thread = None
-                        self._job_started_mono = None
-                    if history_snapshot is not None:
-                        try:
-                            _save_history(self.config.history_json_path, history_snapshot)
-                        except OSError as exc:
-                            logger.warning(
-                                "Failed saving job history to %s: %s",
-                                self.config.history_json_path,
-                                exc,
+                history_snapshot: list[dict[str, Any]] | None = None
+                with self._lock:
+                    if result is not None:
+                        self._last_job = result
+                        self._history = [result.to_dict(), *self._history][:_MAX_HISTORY_ENTRIES]
+                        history_snapshot = [dict(item) for item in self._history]
+                        if self._job_log_id == job_id:
+                            summary = f"Job {result.status}"
+                            if result.error_code:
+                                summary += f" ({result.error_code})"
+                            if result.error_message:
+                                summary += f": {result.error_message}"
+                            self._job_logs.append(
+                                {
+                                    "ts": utc_now_iso(),
+                                    "stage": result.stage,
+                                    "line": summary[:300],
+                                }
                             )
-                    self._invoke_job_finished(result, job_type)
+                    self._current_job = None
+                    self._current_job_type = None
+                    self._cancel_event = None
+                    self._active_file_lock = None
+                    self._worker_thread = None
+                    self._job_started_mono = None
+                if history_snapshot is not None:
+                    try:
+                        _save_history(self.config.history_json_path, history_snapshot)
+                    except OSError as exc:
+                        logger.warning(
+                            "Failed saving job history to %s: %s",
+                            self.config.history_json_path,
+                            exc,
+                        )
+                self._invoke_job_finished(result, job_type)
 
     def _update_stage(self, job_id: str, stage: str) -> None:
         stage_defaults = {
@@ -795,7 +833,6 @@ class JobManager:
     ) -> None:
         result: JobResult | None = None
         try:
-            self.inhibit_manager.acquire()
             if export_only:
                 exp_kwargs: dict[str, Any] = {
                     "device_name": device.name,
@@ -856,47 +893,43 @@ class JobManager:
             except Exception:
                 pass
             try:
-                self.inhibit_manager.release()
+                file_lock.release()
             finally:
-                try:
-                    file_lock.release()
-                finally:
-                    history_snapshot: list[dict[str, Any]] | None = None
-                    with self._lock:
-                        if result is not None:
-                            self._last_job = result
-                            self._history = [result.to_dict(), *self._history][
-                                :_MAX_HISTORY_ENTRIES
-                            ]
-                            history_snapshot = [dict(item) for item in self._history]
-                            if self._job_log_id == job_id:
-                                summary = f"Job {result.status}"
-                                if result.error_code:
-                                    summary += f" ({result.error_code})"
-                                if result.error_message:
-                                    summary += f": {result.error_message}"
-                                self._job_logs.append(
-                                    {
-                                        "ts": utc_now_iso(),
-                                        "stage": result.stage,
-                                        "line": summary[:300],
-                                    }
-                                )
-                        self._current_job = None
-                        self._cancel_event = None
-                        self._active_file_lock = None
-                        self._worker_thread = None
-                        self._job_started_mono = None
-                    if history_snapshot is not None:
-                        try:
-                            _save_history(self.config.history_json_path, history_snapshot)
-                        except OSError as exc:
-                            logger.warning(
-                                "Failed saving job history to %s: %s",
-                                self.config.history_json_path,
-                                exc,
+                history_snapshot: list[dict[str, Any]] | None = None
+                with self._lock:
+                    if result is not None:
+                        self._last_job = result
+                        self._history = [result.to_dict(), *self._history][:_MAX_HISTORY_ENTRIES]
+                        history_snapshot = [dict(item) for item in self._history]
+                        if self._job_log_id == job_id:
+                            summary = f"Job {result.status}"
+                            if result.error_code:
+                                summary += f" ({result.error_code})"
+                            if result.error_message:
+                                summary += f": {result.error_message}"
+                            self._job_logs.append(
+                                {
+                                    "ts": utc_now_iso(),
+                                    "stage": result.stage,
+                                    "line": summary[:300],
+                                }
                             )
-                    self._invoke_job_finished(result, "export" if export_only else "backup")
+                    self._current_job = None
+                    self._current_job_type = None
+                    self._cancel_event = None
+                    self._active_file_lock = None
+                    self._worker_thread = None
+                    self._job_started_mono = None
+                if history_snapshot is not None:
+                    try:
+                        _save_history(self.config.history_json_path, history_snapshot)
+                    except OSError as exc:
+                        logger.warning(
+                            "Failed saving job history to %s: %s",
+                            self.config.history_json_path,
+                            exc,
+                        )
+                self._invoke_job_finished(result, "export" if export_only else "backup")
 
     def cancel_active_job(self) -> tuple[int, dict[str, Any]]:
         with self._lock:
@@ -914,7 +947,6 @@ class JobManager:
             thread = self._worker_thread
         if thread is not None and thread.is_alive():
             thread.join(timeout=wait_timeout)
-        self.inhibit_manager.release()
 
 
 class WorkerHTTPServer(ThreadingHTTPServer):
@@ -1000,6 +1032,7 @@ class WorkerRequestHandler(BaseHTTPRequestHandler):
         try:
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
+            self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Connection", "close")
             self.end_headers()
@@ -1178,6 +1211,10 @@ class WorkerRequestHandler(BaseHTTPRequestHandler):
 
         if path == "/health":
             self._send_json(HTTPStatus.OK, {"status": "ok"})
+            return
+
+        if path == "/api/activity":
+            self._send_json(HTTPStatus.OK, self.server.manager.get_activity())
             return
 
         if path == "/api/auth-info":

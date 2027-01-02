@@ -17,5 +17,3 @@ services:
       - ./backups:/mnt/user/backups/iphone
       - /dev/bus/usb:/dev/bus/usb
       - /run/udev:/run/udev:ro
-      # Optional Unraid sleep-wake-manager integration:
-      # - /var/run/sleep.wake.manager:/var/run/sleep.wake.manager
