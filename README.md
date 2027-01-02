@@ -16,7 +16,7 @@ Self-hosted, zero-stored-password encrypted iPhone/iPad backup, ephemeral native
 - **Job-scoped encrypted iOS backups**: Uses `pymobiledevice3 backup2` over USB or Wi-Fi RemotePairing tunnels (torn down cleanly after every job so NAS/server sleep-resume leaves no stale sockets).
 - **Native Messages Viewer & Search** (**Messages** tab): Unlocks `latest` or sparse Restic snapshots into an ephemeral `0700` session (30-min idle auto-lock + manual Lock), decodes `attributedBody`, resolves contacts from `AddressBook.sqlitedb`, lazily decrypts attachments in RAM with on-the-fly HEIC→JPEG transcoding, and streams an on-demand **Export HTML (.zip)**.
 - **Restic Snapshot Time-Travel & Guided USB Restore** (**Restore** tab): Deduplicated local snapshots (`--keep-daily 7 --keep-weekly 4 --keep-monthly 12 --keep-yearly 3`), full snapshot staging under `<device>/restores/<short_id>/<udid>/` for Finder / Apple Devices over SMB, and guided USB restore (**Full** or selective **Messages / Contacts / Call History** with default-ON pre-restore safety backup).
-- **Built-in Automated Scheduler & Battery/Charging Guard** (**Settings** tab): Disabled by default so it never conflicts with external orchestrators; supports global or per-device interval + time window, single-flight job locking, and pre-backup battery/charging checks via `com.apple.mobile.battery` (gracefully skipping scheduled Wi-Fi runs when battery is low or not charging).
+- **Automatic Backups** (**Settings** tab): Wake-aware Wi-Fi backup scheduling based on time since the last successful backup, with optional active hours, battery/charging checks, per-device overrides, and automatic retries when your phone is away or a passcode prompt is missed.
 - **Built-in Webhook / Notification Dispatcher** (**Settings** tab): Supports **Discord**, **Telegram**, **Ntfy**, and **Generic JSON** webhooks (HMAC-SHA256 optional) for `success`, `failure`, `pairing_expired`, and `overdue` events, with `0600` `/config/settings.json` secret storage, redacted API responses, and a **Send Test Notification** button.
 
 ---
@@ -112,20 +112,21 @@ You can complete onboarding either directly in the Web UI (**Pair & Setup** + **
 
 ---
 
-## 4. Built-in Scheduler, Battery Guard & Notifications
+## 4. Automatic Backups & Notifications
 
 All scheduling and alerting features are configured in the Web UI **Settings** tab (persisted atomically in `0600 /config/settings.json`):
 
-### Automated Scheduler & Battery/Charging Guard
-- **Disabled by default** (`scheduler.enabled = false`) so standalone deployments opt in explicitly and external orchestrators never conflict.
-- **Due-Based Catch-Up & Time Window**: Triggers based on time elapsed since `last_succeeded_at` rather than a fixed cron minute. Runs an immediate evaluation shortly after startup and detects host S3 sleep/resume wall-clock jumps so overdue backups trigger right away when the server wakes up. Enable **Restrict backups to active hours** (`window_enabled`) to enforce an `HH:MM`–`HH:MM` quiet-hours window in your IANA timezone, or disable it for 24/7 immediate catch-up.
-- **Smart Retry Loops**: Differentiates failure causes so missed prompts and away phones recover quickly without spamming failure alerts:
+### Automatic Backups
+- **Off by default** (`scheduler.enabled = false`) so manual or API-triggered workflows never compete with automatic runs.
+- **Backup frequency & catch-up**: Choose a preset (**Every 12 hours**, **Every day (24 hours)**, **Every 2 days**, **Every 3 days**, **Every week**) or **Custom hours…**. Triggers based on time elapsed since `last_succeeded_at` rather than a fixed cron minute, evaluates shortly after startup, and detects host S3 sleep/resume wall-clock jumps so overdue backups trigger right away once the server wakes up.
+- **When to run**: Pick **Anytime (24/7)** for immediate catch-up at any hour, or **Only during specific hours** (`window_enabled`) to pause passcode prompts overnight in your timezone. Optional **Per-Device Overrides** can customize frequency, hours, and battery rules per phone.
+- **Phone battery**: Optionally check battery level and charging state before scheduled Wi-Fi runs (**Minimum battery (%)** and **Only while plugged in / charging**). If conditions aren't met (or the phone is away), the scheduled attempt is skipped cleanly and checked again later—while manual **Back Up Now** (`POST /backup`) runs immediately.
+- **Advanced: Retry Timing**: Controls how long to wait for passcode entry (`passcode_wait_timeout`, default 5 min) and differentiates retry cooldowns:
   - `passcode_timeout`: retries after `passcode_retry_minutes` (default `15` min, clamped `2–180`).
   - `device_unreachable` (job failure or unreachable battery probe): retries after `unreachable_retry_minutes` (default `10` min, clamped `2–180`).
   - `pairing_expired`: backs off for `24h` (Wi-Fi retry cannot fix an expired pairing record; requires USB re-pair).
   - General backup/restic failures: backs off for `60m`; cancelled jobs cool down for `15m`.
   - Scheduled `passcode_timeout` and `device_unreachable` retries suppress noisy `failure` webhook notifications while `scheduler.enabled` is true.
-- **Pre-Backup Battery & Charging Guard**: Queries `com.apple.mobile.battery` over usbmux/RemotePairing before scheduled Wi-Fi runs. Configure minimum battery percentage (`min_battery_percent`) and/or **Require Charging / External Power** (`require_charging`). If conditions aren't met (or the device is unreachable), the scheduled run is skipped cleanly with a cooldown and recorded in scheduler status—while manual **Back Up Now** (`POST /backup`) runs immediately.
 - **Single-Flight Safe**: Scheduled backups share `/config/.job.lock` with manual, CLI, and API-triggered jobs, and live busy/idle state is exposed on `GET /api/activity`.
 
 ### Webhook / Notification Dispatcher

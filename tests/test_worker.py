@@ -4274,3 +4274,169 @@ def test_activity_api_unauthenticated_idle_busy_onboarding_and_external_lock(
         srv.shutdown()
         srv.server_close()
         thread.join(timeout=2.0)
+
+
+def test_webui_scheduler_simplified_ux_progressive_disclosure_and_mobile(tmp_path: Path) -> None:
+    """Verify progressive disclosure, live preview text, and zero horizontal overflow on 390x844."""
+    chrome = shutil.which("google-chrome")
+    if chrome is None:
+        pytest.skip("google-chrome not installed")
+
+    import html as html_mod
+
+    fetch_stub = r"""<script>
+window.fetch = async (url) => {
+  const path = String(url).split("?")[0];
+  let data = {};
+  if (path === "/health") {
+    data = { status: "ok" };
+  } else if (path === "/api/auth-info") {
+    data = { auth_required: false };
+  } else if (path === "/status") {
+    data = {
+      state: "idle",
+      busy: false,
+      configured_devices: ["my-iphone"],
+      current_job: null,
+      last_job: null,
+    };
+  } else if (path === "/api/devices") {
+    data = {
+      restic_password_configured: true,
+      devices: [{ name: "my-iphone", udid: "u1", encryption_enabled: true }],
+    };
+  } else if (path === "/api/history") {
+    data = { jobs: [] };
+  } else if (path === "/api/settings") {
+    data = {
+      settings: {
+        scheduler: {
+          enabled: false,
+          interval_hours: 24,
+          window_enabled: true,
+          window_start: "09:00",
+          window_end: "22:30",
+          timezone: "America/Los_Angeles",
+          battery_guard_enabled: true,
+          min_battery_percent: 20,
+          require_charging: false,
+          passcode_wait_timeout: 300,
+          passcode_retry_minutes: 15,
+          unreachable_retry_minutes: 10,
+          per_device: {},
+        },
+        notifications: { enabled: false, provider: "none", events: {} },
+      },
+      scheduler_status: { enabled: false, window_enabled: true, interval_hours: 24, devices: {} },
+    };
+  }
+  return new Response(JSON.stringify(data), {
+    status: 200,
+    headers: { "Content-Type": "application/json" },
+  });
+};
+</script>"""
+
+    probe_script = r"""<script>
+window.addEventListener("load", () => {
+  setTimeout(() => {
+    const isHidden = (id) => document.getElementById(id).classList.contains("hidden");
+    const fire = (id) => document.getElementById(id).dispatchEvent(new Event("change"));
+    document.getElementById("tab-btn-settings").click();
+
+    const initial = {
+      bodyHidden: isHidden("sched-config-body"),
+      hintHidden: isHidden("sched-disabled-hint"),
+      pill: document.getElementById("sched-state-pill").textContent,
+    };
+
+    document.getElementById("sched-enabled").checked = true;
+    fire("sched-enabled");
+    const enabledState = {
+      bodyHidden: isHidden("sched-config-body"),
+      hintHidden: isHidden("sched-disabled-hint"),
+      windowHidden: isHidden("sched-window-fields"),
+      preview: document.getElementById("sched-live-preview").textContent,
+      overflowX: document.documentElement.scrollWidth > window.innerWidth,
+    };
+
+    document.getElementById("sched-when-anytime").checked = true;
+    document.getElementById("sched-when-window").checked = false;
+    fire("sched-when-anytime");
+    const anytimeState = {
+      windowHidden: isHidden("sched-window-fields"),
+      preview: document.getElementById("sched-live-preview").textContent,
+    };
+
+    document.getElementById("sched-when-window").checked = true;
+    document.getElementById("sched-when-anytime").checked = false;
+    fire("sched-when-window");
+    const windowState = {
+      windowHidden: isHidden("sched-window-fields"),
+    };
+
+    document.getElementById("sched-freq-preset").value = "custom";
+    fire("sched-freq-preset");
+    const customHidden = isHidden("sched-custom-interval-wrap");
+
+    document.getElementById("sched-battery-guard").checked = false;
+    fire("sched-battery-guard");
+    const batHidden = isHidden("sched-battery-fields");
+
+    const out = document.createElement("pre");
+    out.id = "sched-ux-probe";
+    out.textContent = JSON.stringify({
+      initial,
+      enabledState,
+      anytimeState,
+      windowState,
+      customHidden,
+      batHidden,
+    });
+    document.body.appendChild(out);
+  }, 500);
+});
+</script>"""
+
+    page_html = (
+        webui.render_index_html()
+        .replace("</head>", fetch_stub + "</head>", 1)
+        .replace("</body>", probe_script + "</body>", 1)
+    )
+    html_path = tmp_path / "sched_ux.html"
+    html_path.write_text(page_html, encoding="utf-8")
+
+    chrome_dir = tmp_path / "chrome_profile"
+    chrome_dir.mkdir()
+    proc = subprocess.run(
+        [
+            chrome,
+            "--headless",
+            "--no-sandbox",
+            "--disable-gpu",
+            f"--user-data-dir={chrome_dir}",
+            "--window-size=390,844",
+            "--virtual-time-budget=3500",
+            "--dump-dom",
+            html_path.as_uri(),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=True,
+    )
+    match = re.search(r'<pre id="sched-ux-probe">(.*?)</pre>', proc.stdout, re.S)
+    assert match is not None, f"Probe output not found in DOM (len={len(proc.stdout)})"
+    data = json.loads(html_mod.unescape(match.group(1)))
+
+    assert data["initial"] == {"bodyHidden": True, "hintHidden": False, "pill": "Off"}
+    assert data["enabledState"]["bodyHidden"] is False
+    assert data["enabledState"]["hintHidden"] is True
+    assert data["enabledState"]["windowHidden"] is False
+    assert "every day" in data["enabledState"]["preview"]
+    assert not data["enabledState"]["overflowX"]
+    assert data["anytimeState"]["windowHidden"] is True
+    assert "anytime" in data["anytimeState"]["preview"]
+    assert data["windowState"]["windowHidden"] is False
+    assert data["customHidden"] is False
+    assert data["batHidden"] is True

@@ -1266,6 +1266,50 @@ _INDEX_HTML = r"""<!doctype html>
       gap: 0.65rem;
       margin-top: 0.65rem;
     }
+    .sched-preview {
+      background: var(--accent-soft);
+      border: 1px solid var(--border);
+      border-left: 3px solid var(--accent);
+      border-radius: 8px;
+      padding: 0.65rem 0.85rem;
+      font-size: 0.85rem;
+      line-height: 1.45;
+      margin: 0.55rem 0 0.85rem;
+      color: var(--text);
+    }
+    .sched-group {
+      border: 1px solid var(--border);
+      background: var(--surface-3);
+      border-radius: 8px;
+      padding: 0.8rem 0.9rem;
+      margin-bottom: 0.75rem;
+    }
+    .sched-group-title {
+      font-size: 0.86rem;
+      font-weight: 600;
+      margin: 0 0 0.5rem;
+      color: var(--text);
+    }
+    .sched-choice-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 0.55rem;
+      margin-top: 0.35rem;
+    }
+    .field-help {
+      font-size: 0.78rem;
+      color: var(--muted);
+      margin: 0.25rem 0 0;
+      line-height: 1.38;
+    }
+    .sched-details { margin-bottom: 0.75rem; }
+    .tz-row {
+      display: flex;
+      gap: 0.45rem;
+      align-items: center;
+    }
+    .tz-row input { flex: 1 1 auto; min-width: 0; }
+    .tz-row button { flex-shrink: 0; }
     .sched-dev-card {
       border: 1px solid var(--border);
       background: var(--surface-3);
@@ -1918,105 +1962,149 @@ _INDEX_HTML = r"""<!doctype html>
 
         <section id="scheduler-card" class="card">
           <div class="card-header">
-            <div>
-              <h2>Automated Scheduler &amp; Battery Guard</h2>
-              <p class="hint" style="margin:0.15rem 0 0;">
-                Optional built-in schedule for standalone Docker/Unraid deployments.
-              </p>
-            </div>
-            <span id="sched-state-pill" class="pill">Disabled</span>
-          </div>
-          <div class="callout info">
-            <strong>External Trigger / API Users:</strong> Built-in scheduling is <strong>disabled by default</strong>. Keep it disabled if you trigger backups from an external orchestrator (Home Assistant, cron, or Wake-on-LAN controller) so the two schedulers never compete.
+            <h2>Automatic Backups</h2>
+            <span id="sched-state-pill" class="pill">Off</span>
           </div>
           <form id="scheduler-form">
-            <label class="checkbox-row">
+            <label class="checkbox-row" style="margin-bottom:0.2rem;">
               <input id="sched-enabled" type="checkbox">
-              <span><strong>Enable built-in automated backups</strong></span>
+              <span><strong>Enable automatic backups</strong></span>
             </label>
-            <label class="checkbox-row">
-              <input id="sched-window-enabled" type="checkbox" checked>
-              <span><strong>Restrict backups to active hours</strong> (uncheck for 24/7 immediate catch-up whenever the server wakes up)</span>
-            </label>
-            <div class="row form-stack-mobile">
-              <div class="field">
-                <label for="sched-interval">Interval (hours, 1–720)</label>
-                <input id="sched-interval" type="number" min="1" max="720" value="24" required>
-              </div>
-              <div class="field">
-                <label for="sched-win-start">Window Start (24h)</label>
-                <input id="sched-win-start" type="time" value="09:00" required>
-              </div>
-              <div class="field">
-                <label for="sched-win-end">Window End (24h)</label>
-                <input id="sched-win-end" type="time" value="22:30" required>
-              </div>
-            </div>
-            <div class="row form-stack-mobile">
-              <div class="field">
-                <label for="sched-tz">Timezone (IANA)</label>
-                <input id="sched-tz" type="text" list="tz-suggestions" value="America/Los_Angeles" placeholder="America/Los_Angeles" required>
-                <datalist id="tz-suggestions">
-                  <option value="America/Los_Angeles"></option>
-                  <option value="America/Denver"></option>
-                  <option value="America/Chicago"></option>
-                  <option value="America/New_York"></option>
-                  <option value="UTC"></option>
-                  <option value="Europe/London"></option>
-                  <option value="Europe/Berlin"></option>
-                  <option value="Asia/Tokyo"></option>
-                  <option value="Australia/Sydney"></option>
-                </datalist>
-              </div>
-              <div class="field">
-                <label for="sched-passcode-timeout">Passcode Wait Timeout (30–1800s)</label>
-                <input id="sched-passcode-timeout" type="number" min="30" max="1800" value="300" required>
-              </div>
-            </div>
-            <div class="row form-stack-mobile">
-              <div class="field">
-                <label for="sched-passcode-retry">Passcode Retry (2–180 min)</label>
-                <input id="sched-passcode-retry" type="number" min="2" max="180" value="15" required>
-              </div>
-              <div class="field">
-                <label for="sched-unreachable-retry">Unreachable Retry (2–180 min)</label>
-                <input id="sched-unreachable-retry" type="number" min="2" max="180" value="10" required>
-              </div>
-            </div>
+            <p id="sched-disabled-hint" class="field-help" style="margin-bottom:0.85rem;">
+              Manual backups only. Leave off if you trigger backups from an external script or Home Assistant.
+            </p>
 
-            <div class="sub-box">
-              <label class="checkbox-row" style="margin-top:0;">
-                <input id="sched-battery-guard" type="checkbox" checked>
-                <span><strong>Enable Battery &amp; Charging Pre-Backup Guard</strong> (queries <code>com.apple.mobile.battery</code> before scheduled runs)</span>
-              </label>
-              <div class="row form-stack-mobile" style="align-items:flex-end;">
-                <div class="field field-narrow" style="margin-bottom:0;">
-                  <label for="sched-min-battery">Minimum Battery % (0–100)</label>
-                  <input id="sched-min-battery" type="number" min="0" max="100" value="20" required>
+            <div id="sched-config-body" class="hidden">
+              <div id="sched-live-preview" class="sched-preview"></div>
+
+              <div class="sched-group">
+                <h3 class="sched-group-title">Schedule</h3>
+                <div class="row form-stack-mobile" style="align-items:flex-end;">
+                  <div class="field" style="margin-bottom:0;">
+                    <label for="sched-freq-preset">Backup frequency</label>
+                    <select id="sched-freq-preset">
+                      <option value="12">Every 12 hours</option>
+                      <option value="24" selected>Every day (24 hours)</option>
+                      <option value="48">Every 2 days</option>
+                      <option value="72">Every 3 days</option>
+                      <option value="168">Every week</option>
+                      <option value="custom">Custom hours…</option>
+                    </select>
+                  </div>
+                  <div id="sched-custom-interval-wrap" class="field field-narrow hidden" style="margin-bottom:0;">
+                    <label for="sched-interval">Custom (hours)</label>
+                    <input id="sched-interval" type="number" min="1" max="720" value="24" required>
+                  </div>
                 </div>
-                <label class="checkbox-row" style="margin-bottom:0.35rem;">
-                  <input id="sched-require-charging" type="checkbox">
-                  <span>Require device plugged in / charging</span>
-                </label>
+                <p class="field-help">Measured from your last successful backup. If the server sleeps past this, it backs up right away once awake.</p>
+
+                <div style="margin-top:0.8rem;">
+                  <label style="display:block;margin-bottom:0.25rem;">When to run</label>
+                  <div class="sched-choice-grid">
+                    <label class="mode-option">
+                      <input id="sched-when-anytime" type="radio" name="sched-when" value="anytime">
+                      <span><strong>Anytime (24/7)</strong><br><span class="field-help" style="display:block;">Catch up immediately whenever the server wakes up and your phone is on Wi-Fi.</span></span>
+                    </label>
+                    <label class="mode-option">
+                      <input id="sched-when-window" type="radio" name="sched-when" value="window" checked>
+                      <span><strong>Only during specific hours</strong><br><span class="field-help" style="display:block;">Pause automatic passcode prompts overnight while you sleep.</span></span>
+                    </label>
+                  </div>
+                </div>
+
+                <div id="sched-window-fields" class="hidden" style="margin-top:0.65rem;">
+                  <div class="row form-stack-mobile">
+                    <div class="field" style="margin-bottom:0;">
+                      <label for="sched-win-start">From</label>
+                      <input id="sched-win-start" type="time" value="09:00" required>
+                    </div>
+                    <div class="field" style="margin-bottom:0;">
+                      <label for="sched-win-end">To</label>
+                      <input id="sched-win-end" type="time" value="22:30" required>
+                    </div>
+                    <div class="field" style="margin-bottom:0;flex:1 1 220px;">
+                      <label for="sched-tz">Timezone</label>
+                      <div class="tz-row">
+                        <input id="sched-tz" type="text" list="tz-suggestions" value="America/Los_Angeles" placeholder="America/Los_Angeles" required>
+                        <button id="sched-use-browser-tz" class="secondary sm" type="button">Use local</button>
+                      </div>
+                      <datalist id="tz-suggestions">
+                        <option value="America/Los_Angeles"></option>
+                        <option value="America/Denver"></option>
+                        <option value="America/Chicago"></option>
+                        <option value="America/New_York"></option>
+                        <option value="UTC"></option>
+                        <option value="Europe/London"></option>
+                        <option value="Europe/Berlin"></option>
+                        <option value="Asia/Tokyo"></option>
+                        <option value="Australia/Sydney"></option>
+                      </datalist>
+                    </div>
+                  </div>
+                </div>
               </div>
+
+              <div class="sched-group">
+                <h3 class="sched-group-title">Phone battery</h3>
+                <label class="checkbox-row" style="margin:0;">
+                  <input id="sched-battery-guard" type="checkbox" checked>
+                  <span><strong>Check phone battery before backing up</strong></span>
+                </label>
+                <div id="sched-battery-fields" style="margin-top:0.55rem;">
+                  <div class="row form-stack-mobile" style="align-items:flex-end;">
+                    <div class="field field-narrow" style="margin-bottom:0;">
+                      <label for="sched-min-battery">Minimum battery (%)</label>
+                      <input id="sched-min-battery" type="number" min="0" max="100" value="20" required>
+                    </div>
+                    <label class="checkbox-row" style="margin-bottom:0.35rem;">
+                      <input id="sched-require-charging" type="checkbox">
+                      <span>Only while plugged in / charging</span>
+                    </label>
+                  </div>
+                  <p class="field-help">Skips the scheduled attempt and checks again later if your phone does not meet these conditions.</p>
+                </div>
+              </div>
+
+              <details id="sched-advanced-details" class="sched-details">
+                <summary class="summary-link">Advanced: Retry Timing</summary>
+                <div class="sched-group" style="margin-top:0.55rem;margin-bottom:0;">
+                  <div class="row form-stack-mobile">
+                    <div class="field" style="margin-bottom:0;">
+                      <label for="sched-passcode-timeout-min">Wait for passcode entry (minutes)</label>
+                      <input id="sched-passcode-timeout-min" type="number" min="0.5" max="30" step="0.5" value="5" required>
+                      <p class="field-help">How long to wait for you to type your iPhone passcode before stopping an attempt.</p>
+                    </div>
+                    <div class="field" style="margin-bottom:0;">
+                      <label for="sched-passcode-retry">Retry after missed passcode (minutes)</label>
+                      <input id="sched-passcode-retry" type="number" min="2" max="180" value="15" required>
+                      <p class="field-help">How long to wait before prompting again if you missed the passcode popup.</p>
+                    </div>
+                    <div class="field" style="margin-bottom:0;">
+                      <label for="sched-unreachable-retry">Retry when phone is away (minutes)</label>
+                      <input id="sched-unreachable-retry" type="number" min="2" max="180" value="10" required>
+                      <p class="field-help">How long to wait before checking Wi-Fi again if your phone isn't home.</p>
+                    </div>
+                  </div>
+                </div>
+              </details>
+
+              <details id="sched-per-device-details" class="sched-details">
+                <summary class="summary-link">Per-Device Overrides (optional)</summary>
+                <div id="sched-per-device-list" style="margin-top:0.65rem;">
+                  <p class="hint" style="margin:0;">Pair a device to configure per-device overrides.</p>
+                </div>
+              </details>
             </div>
 
-            <details id="sched-per-device-details" style="margin-bottom:0.85rem;">
-              <summary class="summary-link">Per-Device Schedule Overrides (optional)</summary>
-              <div id="sched-per-device-list" style="margin-top:0.65rem;">
-                <p class="hint" style="margin:0;">Pair a device to configure per-device overrides.</p>
-              </div>
-            </details>
-
             <div class="row form-stack-mobile">
-              <button id="sched-save-btn" type="submit">Save Settings</button>
+              <button id="sched-save-btn" type="submit">Save Schedule</button>
               <button id="sched-refresh-btn" class="secondary sm" type="button">Refresh Status</button>
             </div>
           </form>
 
           <div style="margin-top:0.95rem;border-top:1px solid var(--border);padding-top:0.75rem;">
             <div class="row-between">
-              <h3 style="margin:0;">Scheduler Status</h3>
+              <h3 style="margin:0;">Device Status</h3>
               <span id="sched-status-summary" class="hint" style="margin:0;">Loading…</span>
             </div>
             <div id="sched-status-list" class="sched-status-grid"></div>
@@ -3776,6 +3864,37 @@ _INDEX_HTML = r"""<!doctype html>
         }
       }
 
+      const SCHED_FREQ_PRESETS = ["12", "24", "48", "72", "168"];
+
+      function formatTime12h(hhmm) {
+        const parts = String(hhmm || "09:00").split(":");
+        const h = parseInt(parts[0], 10);
+        const m = parseInt(parts[1], 10);
+        if (Number.isNaN(h) || Number.isNaN(m)) return String(hhmm || "");
+        const suffix = h >= 12 ? "PM" : "AM";
+        const h12 = (h % 12) || 12;
+        const mm = m < 10 ? ("0" + m) : String(m);
+        return h12 + ":" + mm + " " + suffix;
+      }
+
+      function formatIntervalHuman(hours) {
+        const h = parseInt(String(hours), 10) || 24;
+        if (h === 12) return "every 12 hours";
+        if (h === 24) return "every day";
+        if (h === 48) return "every 2 days";
+        if (h === 72) return "every 3 days";
+        if (h === 168) return "every week";
+        return "every " + h + " hours";
+      }
+
+      function getSelectedSchedIntervalHours() {
+        const preset = $("sched-freq-preset").value;
+        if (preset === "custom") {
+          return parseInt($("sched-interval").value, 10) || 24;
+        }
+        return parseInt(preset, 10) || 24;
+      }
+
       function renderPerDeviceOverrides(settingsObj) {
         const container = $("sched-per-device-list");
         const devs = (lastDevicesData && lastDevicesData.devices) ? lastDevicesData.devices : [];
@@ -3801,7 +3920,7 @@ _INDEX_HTML = r"""<!doctype html>
           toggleCb.className = "ov-toggle";
           toggleCb.checked = hasOv;
           const toggleTxt = document.createElement("span");
-          toggleTxt.innerHTML = "<strong>" + escapeHtml(d.name) + "</strong> \u2014 override global schedule";
+          toggleTxt.innerHTML = "Use custom schedule for <strong>" + escapeHtml(d.name) + "</strong>";
           toggleLabel.appendChild(toggleCb);
           toggleLabel.appendChild(toggleTxt);
           card.appendChild(toggleLabel);
@@ -3818,16 +3937,16 @@ _INDEX_HTML = r"""<!doctype html>
           const valChg = hasOv ? Boolean(ov.require_charging) : Boolean(sched.require_charging);
 
           fieldsWrap.innerHTML =
-            '<label class="checkbox-row"><input type="checkbox" class="ov-enabled"' + (valEnabled ? " checked" : "") + '><span>Schedule enabled for this device</span></label>' +
-            '<label class="checkbox-row"><input type="checkbox" class="ov-win-enabled"' + (valWinEnabled ? " checked" : "") + '><span>Restrict to active hours</span></label>' +
+            '<label class="checkbox-row"><input type="checkbox" class="ov-enabled"' + (valEnabled ? " checked" : "") + '><span>Back up this device automatically</span></label>' +
+            '<label class="checkbox-row"><input type="checkbox" class="ov-win-enabled"' + (valWinEnabled ? " checked" : "") + '><span>Only during specific hours</span></label>' +
             '<div class="row form-stack-mobile">' +
-            '<div class="field"><label>Interval (hours)</label><input type="number" class="ov-interval" min="1" max="720" value="' + escapeHtml(String(valInterval)) + '"></div>' +
-            '<div class="field"><label>Window Start</label><input type="time" class="ov-start" value="' + escapeHtml(String(valStart)) + '"' + (valWinEnabled ? "" : " disabled") + '></div>' +
-            '<div class="field"><label>Window End</label><input type="time" class="ov-end" value="' + escapeHtml(String(valEnd)) + '"' + (valWinEnabled ? "" : " disabled") + '></div>' +
+            '<div class="field"><label>Backup every (hours)</label><input type="number" class="ov-interval" min="1" max="720" value="' + escapeHtml(String(valInterval)) + '"></div>' +
+            '<div class="field"><label>From</label><input type="time" class="ov-start" value="' + escapeHtml(String(valStart)) + '"' + (valWinEnabled ? "" : " disabled") + '></div>' +
+            '<div class="field"><label>To</label><input type="time" class="ov-end" value="' + escapeHtml(String(valEnd)) + '"' + (valWinEnabled ? "" : " disabled") + '></div>' +
             '</div>' +
             '<div class="row form-stack-mobile" style="align-items:flex-end;">' +
-            '<div class="field field-narrow" style="margin-bottom:0;"><label>Min Battery %</label><input type="number" class="ov-bat" min="0" max="100" value="' + escapeHtml(String(valBat)) + '"></div>' +
-            '<label class="checkbox-row" style="margin-bottom:0.35rem;"><input type="checkbox" class="ov-chg"' + (valChg ? " checked" : "") + '><span>Require charging</span></label>' +
+            '<div class="field field-narrow" style="margin-bottom:0;"><label>Minimum battery %</label><input type="number" class="ov-bat" min="0" max="100" value="' + escapeHtml(String(valBat)) + '"></div>' +
+            '<label class="checkbox-row" style="margin-bottom:0.35rem;"><input type="checkbox" class="ov-chg"' + (valChg ? " checked" : "") + '><span>Only while plugged in</span></label>' +
             '</div>';
 
           const ovWinCb = fieldsWrap.querySelector(".ov-win-enabled");
@@ -3847,10 +3966,42 @@ _INDEX_HTML = r"""<!doctype html>
         }
       }
 
-      function updateSchedWindowInputs() {
-        const winOn = Boolean($("sched-window-enabled").checked);
-        $("sched-win-start").disabled = !winOn;
-        $("sched-win-end").disabled = !winOn;
+      function updateSchedFormVisibility() {
+        const enabled = Boolean($("sched-enabled").checked);
+        const isCustom = $("sched-freq-preset").value === "custom";
+        const useWindow = Boolean($("sched-when-window").checked);
+        const batOn = Boolean($("sched-battery-guard").checked);
+
+        $("sched-config-body").classList.toggle("hidden", !enabled);
+        $("sched-disabled-hint").classList.toggle("hidden", enabled);
+        $("sched-custom-interval-wrap").classList.toggle("hidden", !isCustom);
+        $("sched-window-fields").classList.toggle("hidden", !useWindow);
+        $("sched-battery-fields").classList.toggle("hidden", !batOn);
+
+        $("sched-interval").disabled = !enabled || !isCustom;
+        $("sched-win-start").disabled = !enabled || !useWindow;
+        $("sched-win-end").disabled = !enabled || !useWindow;
+        $("sched-tz").disabled = !enabled || !useWindow;
+        $("sched-min-battery").disabled = !enabled || !batOn;
+        $("sched-passcode-timeout-min").disabled = !enabled;
+        $("sched-passcode-retry").disabled = !enabled;
+        $("sched-unreachable-retry").disabled = !enabled;
+
+        if (!enabled) return;
+        const intervalHuman = formatIntervalHuman(getSelectedSchedIntervalHours());
+        const whenPart = useWindow
+          ? ("between " + formatTime12h($("sched-win-start").value || "09:00") + " and " + formatTime12h($("sched-win-end").value || "22:30") + " (" + ($("sched-tz").value.trim() || "America/Los_Angeles") + ")")
+          : "anytime the server is awake";
+        let batPart = "";
+        if (batOn) {
+          const minBat = parseInt($("sched-min-battery").value, 10);
+          const reqChg = Boolean($("sched-require-charging").checked);
+          const checks = [];
+          if (!Number.isNaN(minBat) && minBat > 0) checks.push("battery is below " + minBat + "%");
+          if (reqChg) checks.push("phone isn\u2019t plugged in");
+          if (checks.length) batPart = " Skip if " + checks.join(" or ") + ".";
+        }
+        $("sched-live-preview").textContent = "Back up " + intervalHuman + ", " + whenPart + "." + batPart + " Retries automatically if you miss the passcode prompt or your phone is away.";
       }
 
       function renderSchedulerStatus(schedStatus, settingsObj) {
@@ -3860,16 +4011,16 @@ _INDEX_HTML = r"""<!doctype html>
         const st = schedStatus || {};
         const enabled = Boolean(st.enabled);
         const winEnabled = st.window_enabled !== false;
-        const pcRetry = st.passcode_retry_minutes != null ? st.passcode_retry_minutes : 15;
-        const unRetry = st.unreachable_retry_minutes != null ? st.unreachable_retry_minutes : 10;
-        pill.textContent = enabled ? (st.running ? "Active" : "Enabled") : "Disabled";
+        const intervalHuman = formatIntervalHuman(st.interval_hours || 24);
+        const intervalCap = intervalHuman.charAt(0).toUpperCase() + intervalHuman.slice(1);
+        pill.textContent = enabled ? "Active" : "Off";
         pill.className = "pill " + (enabled ? "ok" : "");
         if (!enabled) {
-          summary.textContent = "Built-in scheduler disabled (manual / external trigger mode)";
+          summary.textContent = "Automatic backups are off";
         } else if (!winEnabled) {
-          summary.textContent = "Anytime (24/7 catch-up) \u00b7 every " + (st.interval_hours || 24) + "h \u00b7 retry " + pcRetry + "m/" + unRetry + "m";
+          summary.textContent = intervalCap + " \u00b7 Anytime (24/7)";
         } else {
-          summary.textContent = "Window " + (st.window_start || "09:00") + "\u2013" + (st.window_end || "22:30") + " (" + (st.timezone || "UTC") + ") \u00b7 every " + (st.interval_hours || 24) + "h \u00b7 retry " + pcRetry + "m/" + unRetry + "m";
+          summary.textContent = intervalCap + " \u00b7 " + formatTime12h(st.window_start || "09:00") + "\u2013" + formatTime12h(st.window_end || "22:30");
         }
 
         const devs = (lastDevicesData && lastDevicesData.devices) ? lastDevicesData.devices : [];
@@ -3949,18 +4100,27 @@ _INDEX_HTML = r"""<!doctype html>
         const notif = settings.notifications || {};
 
         $("sched-enabled").checked = Boolean(sched.enabled);
-        $("sched-window-enabled").checked = sched.window_enabled !== false;
-        $("sched-interval").value = String(sched.interval_hours != null ? sched.interval_hours : 24);
+        const intervalStr = String(sched.interval_hours != null ? sched.interval_hours : 24);
+        if (SCHED_FREQ_PRESETS.indexOf(intervalStr) >= 0) {
+          $("sched-freq-preset").value = intervalStr;
+        } else {
+          $("sched-freq-preset").value = "custom";
+        }
+        $("sched-interval").value = intervalStr;
+        const winOn = sched.window_enabled !== false;
+        $("sched-when-window").checked = winOn;
+        $("sched-when-anytime").checked = !winOn;
         $("sched-win-start").value = sched.window_start || "09:00";
         $("sched-win-end").value = sched.window_end || "22:30";
         $("sched-tz").value = sched.timezone || "America/Los_Angeles";
-        $("sched-passcode-timeout").value = String(sched.passcode_wait_timeout != null ? sched.passcode_wait_timeout : 300);
+        const waitSecs = sched.passcode_wait_timeout != null ? Number(sched.passcode_wait_timeout) : 300;
+        $("sched-passcode-timeout-min").value = String(Math.round((waitSecs / 60) * 10) / 10);
         $("sched-passcode-retry").value = String(sched.passcode_retry_minutes != null ? sched.passcode_retry_minutes : 15);
         $("sched-unreachable-retry").value = String(sched.unreachable_retry_minutes != null ? sched.unreachable_retry_minutes : 10);
         $("sched-battery-guard").checked = sched.battery_guard_enabled !== false;
         $("sched-min-battery").value = String(sched.min_battery_percent != null ? sched.min_battery_percent : 20);
         $("sched-require-charging").checked = Boolean(sched.require_charging);
-        updateSchedWindowInputs();
+        updateSchedFormVisibility();
         renderPerDeviceOverrides(settings);
         renderSchedulerStatus(payload.scheduler_status, settings);
 
@@ -4018,15 +4178,17 @@ _INDEX_HTML = r"""<!doctype html>
             require_charging: Boolean(card.querySelector(".ov-chg").checked),
           };
         }
+        const waitMin = parseFloat($("sched-passcode-timeout-min").value);
+        const waitSecs = Math.max(30, Math.min(1800, Math.round((Number.isNaN(waitMin) ? 5 : waitMin) * 60)));
         return {
           scheduler: {
             enabled: Boolean($("sched-enabled").checked),
-            window_enabled: Boolean($("sched-window-enabled").checked),
-            interval_hours: parseInt($("sched-interval").value, 10) || 24,
+            window_enabled: Boolean($("sched-when-window").checked),
+            interval_hours: getSelectedSchedIntervalHours(),
             window_start: $("sched-win-start").value || "09:00",
             window_end: $("sched-win-end").value || "22:30",
             timezone: $("sched-tz").value.trim() || "America/Los_Angeles",
-            passcode_wait_timeout: parseInt($("sched-passcode-timeout").value, 10) || 300,
+            passcode_wait_timeout: waitSecs,
             passcode_retry_minutes: parseInt($("sched-passcode-retry").value, 10) || 15,
             unreachable_retry_minutes: parseInt($("sched-unreachable-retry").value, 10) || 10,
             battery_guard_enabled: Boolean($("sched-battery-guard").checked),
@@ -4218,7 +4380,37 @@ _INDEX_HTML = r"""<!doctype html>
       });
 
       $("notif-provider").addEventListener("change", updateNotifProviderVisibility);
-      $("sched-window-enabled").addEventListener("change", updateSchedWindowInputs);
+      for (const id of [
+        "sched-enabled",
+        "sched-freq-preset",
+        "sched-interval",
+        "sched-when-anytime",
+        "sched-when-window",
+        "sched-win-start",
+        "sched-win-end",
+        "sched-tz",
+        "sched-battery-guard",
+        "sched-min-battery",
+        "sched-require-charging",
+        "sched-passcode-timeout-min",
+        "sched-passcode-retry",
+        "sched-unreachable-retry",
+      ]) {
+        const el = $(id);
+        if (el) {
+          el.addEventListener("change", updateSchedFormVisibility);
+          if (el.tagName === "INPUT" && (el.type === "number" || el.type === "text" || el.type === "time")) {
+            el.addEventListener("input", updateSchedFormVisibility);
+          }
+        }
+      }
+      $("sched-use-browser-tz").addEventListener("click", () => {
+        try {
+          const localTz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+          if (localTz) $("sched-tz").value = localTz;
+        } catch (_) {}
+        updateSchedFormVisibility();
+      });
       $("sched-refresh-btn").addEventListener("click", () => refreshSettings());
 
       $("scheduler-form").addEventListener("submit", async (ev) => {
@@ -4228,7 +4420,7 @@ _INDEX_HTML = r"""<!doctype html>
         try {
           const res = await api("POST", "/api/settings", buildSchedulerPayload());
           renderSettings(res);
-          showToast("Saved scheduler & battery guard settings.", "ok");
+          showToast("Saved automatic backup schedule.", "ok");
         } catch (e) {
           showToast(e.message, "err");
         } finally {

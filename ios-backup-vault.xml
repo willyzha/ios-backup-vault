@@ -11,7 +11,7 @@
   <Project>https://github.com/willyzha/ios-backup-vault</Project>
   <ReadMe>https://github.com/willyzha/ios-backup-vault/blob/main/README.md</ReadMe>
   <Overview>
-    iOS Backup Vault — zero-stored-password encrypted iPhone/iPad backups, ephemeral Messages viewer with on-the-fly HEIC→JPEG transcoding, deduplicated Restic snapshot time-travel, guided USB restore, optional built-in automated scheduler with battery/charging guard, and webhook notifications. Runs job-scoped Wi-Fi RemotePairing backups via pymobiledevice3 and exposes a generic GET /api/activity endpoint for external sleep inhibitors and monitoring.
+    iOS Backup Vault — zero-stored-password encrypted iPhone/iPad backups, ephemeral Messages viewer with on-the-fly HEIC→JPEG transcoding, deduplicated Restic snapshot time-travel, guided USB restore, automatic wake-aware Wi-Fi backups with battery checks and smart retries, and webhook notifications. Runs job-scoped Wi-Fi RemotePairing backups via pymobiledevice3 and exposes a generic GET /api/activity endpoint for external sleep inhibitors and monitoring.
   </Overview>
   <Category>Backup: Tools:</Category>
   <WebUI>http://[IP]:9872/</WebUI>
