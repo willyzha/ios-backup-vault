@@ -3796,7 +3796,7 @@ window.addEventListener("load", () => {
       )
     );
     const check = () => {
-      const brand = rect(".brand-lockup h1");
+      const brand = rect(".brand-lockup");
       const items = ["#health-pill", "#theme-toggle-btn", "#lock-btn"];
       const hits = [];
       for (const sel of items) {
@@ -3806,6 +3806,7 @@ window.addEventListener("load", () => {
       return {
         overflowX: document.documentElement.scrollWidth > window.innerWidth,
         hits,
+        version: (document.getElementById("app-version-badge") || {}).textContent || "",
       };
     };
     const res1 = check();
@@ -3852,7 +3853,10 @@ window.addEventListener("load", () => {
     data = json.loads(html_mod.unescape(match.group(1)))
     res1 = data["res1"]
     res2 = data["res2"]
+    from iphone_backup_worker import __version__
+
     assert not res1["overflowX"]
+    assert res1["version"] == f"v{__version__}"
     assert res1["hits"] == [], f"Mobile topbar overlap with status pill: {res1['hits']}"
     assert not res2["overflowX"]
     assert res2["hits"] == [], f"Mobile topbar overlap with status + lock: {res2['hits']}"
@@ -4440,3 +4444,227 @@ window.addEventListener("load", () => {
     assert data["windowState"]["windowHidden"] is False
     assert data["customHidden"] is False
     assert data["batHidden"] is True
+
+
+def test_scheduler_status_overdue_window_blocker_and_battery_flag(tmp_path: Path) -> None:
+    from datetime import datetime, timezone
+    from zoneinfo import ZoneInfo
+
+    from iphone_backup_worker import scheduler
+
+    cfg = _make_config(tmp_path)
+    tz = ZoneInfo("America/Los_Angeles")
+    # 2027-01-02 01:53 PST — outside 09:00-23:35 window
+    now_dt = datetime(2027, 1, 2, 1, 53, tzinfo=tz)
+    clock = {"t": now_dt.timestamp()}
+
+    class _FakeManager:
+        def get_status(self) -> dict[str, object]:
+            return {"busy": False}
+
+        def get_last_job_by_device(self) -> dict[str, dict[str, object]]:
+            # Over 24h ago
+            return {"willy-iphone": {"last_succeeded_at": "2026-12-31T20:48:00Z"}}
+
+    config.save_settings(
+        cfg,
+        {
+            "scheduler": {
+                "enabled": True,
+                "window_enabled": True,
+                "window_start": "09:00",
+                "window_end": "23:35",
+                "timezone": "America/Los_Angeles",
+                "interval_hours": 24,
+                "battery_guard_enabled": False,
+                "min_battery_percent": 20,
+                "require_charging": False,
+            }
+        },
+    )
+
+    sched = scheduler.BackupScheduler(cfg, _FakeManager(), now_fn=lambda: clock["t"])
+    dev_st = sched.get_status()["devices"]["willy-iphone"]
+    assert dev_st["schedule_enabled"] is True
+    assert dev_st["is_overdue"] is True
+    assert dev_st["blocked_reason"] == "outside_window"
+    assert dev_st["battery_check_enabled"] is False
+    expected_today_9am = datetime(2027, 1, 2, 9, 0, tzinfo=tz).astimezone(timezone.utc)
+    assert dev_st["next_trigger_at_iso"] == expected_today_9am.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    # 2027-01-02 23:50 PST — after window close -> snaps to tomorrow 09:00 PST
+    clock["t"] = datetime(2027, 1, 2, 23, 50, tzinfo=tz).timestamp()
+    dev_st = sched.get_status()["devices"]["willy-iphone"]
+    assert dev_st["blocked_reason"] == "outside_window"
+    expected_tomorrow_9am = datetime(2027, 1, 3, 9, 0, tzinfo=tz).astimezone(timezone.utc)
+    assert dev_st["next_trigger_at_iso"] == expected_tomorrow_9am.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    # Enabling battery guard with min_battery_percent > 0 flips battery_check_enabled to True
+    config.save_settings(
+        cfg,
+        config.merge_settings_update(
+            config.load_settings(cfg),
+            {"scheduler": {"battery_guard_enabled": True, "min_battery_percent": 20}},
+        ),
+    )
+    sched.reload_settings()
+    dev_st = sched.get_status()["devices"]["willy-iphone"]
+    assert dev_st["battery_check_enabled"] is True
+
+
+def test_webui_overdue_blocker_hidden_battery_and_dashboard_schedule(tmp_path: Path) -> None:
+    """Verify Overdue pill, blocker text, hidden Last battery, version badge & dashboard strip."""
+    chrome = shutil.which("google-chrome")
+    if chrome is None:
+        pytest.skip("google-chrome not installed")
+
+    import html as html_mod
+
+    from iphone_backup_worker import __version__
+
+    fetch_stub = r"""<script>
+window.fetch = async (url) => {
+  const path = String(url).split("?")[0];
+  let data = {};
+  if (path === "/health") {
+    data = { status: "ok" };
+  } else if (path === "/api/auth-info") {
+    data = { auth_required: false };
+  } else if (path === "/status") {
+    data = {
+      state: "idle",
+      busy: false,
+      configured_devices: ["my-ipad"],
+      current_job: null,
+      last_job: null,
+    };
+  } else if (path === "/api/devices") {
+    data = {
+      restic_password_configured: true,
+      devices: [
+        {
+          name: "my-ipad",
+          udid: "u1",
+          encryption_enabled: true,
+          has_backup_password: true,
+          has_latest_backup: true,
+          has_restic_repo: true,
+          latest_bytes: 1024,
+          last_backup_at: "2026-12-31T20:48:00Z",
+        },
+      ],
+    };
+  } else if (path === "/api/history") {
+    data = { jobs: [] };
+  } else if (path === "/api/settings") {
+    data = {
+      settings: {
+        scheduler: {
+          enabled: true,
+          interval_hours: 24,
+          window_enabled: true,
+          window_start: "09:00",
+          window_end: "23:35",
+          timezone: "America/Los_Angeles",
+          battery_guard_enabled: false,
+          min_battery_percent: 20,
+          require_charging: false,
+          passcode_wait_timeout: 300,
+          passcode_retry_minutes: 15,
+          unreachable_retry_minutes: 10,
+          per_device: {},
+        },
+        notifications: { enabled: false, provider: "none", events: {} },
+      },
+      scheduler_status: {
+        enabled: true,
+        running: true,
+        window_enabled: true,
+        window_start: "09:00",
+        window_end: "23:35",
+        timezone: "America/Los_Angeles",
+        interval_hours: 24,
+        battery_guard_enabled: false,
+        min_battery_percent: 20,
+        require_charging: false,
+        devices: {
+          "my-ipad": {
+            schedule_enabled: true,
+            window_enabled: true,
+            window_start: "09:00",
+            window_end: "23:35",
+            timezone: "America/Los_Angeles",
+            interval_hours: 24,
+            battery_check_enabled: false,
+            in_active_window: false,
+            is_overdue: true,
+            blocked_reason: "outside_window",
+            next_trigger_at_iso: "2027-01-02T17:00:00Z",
+            last_battery_percent: null,
+            last_is_charging: null,
+          },
+        },
+      },
+    };
+  }
+  return new Response(JSON.stringify(data), {
+    status: 200,
+    headers: { "Content-Type": "application/json" },
+  });
+};
+</script>"""
+
+    probe_script = r"""<script>
+window.addEventListener("load", () => {
+  setTimeout(() => {
+    const dashBar = document.getElementById("dash-sched-text").textContent;
+    const dashCardText = document.getElementById("devices-list").textContent;
+    const version = document.getElementById("app-version-badge").textContent;
+    document.getElementById("tab-btn-settings").click();
+    const schedListText = document.getElementById("sched-status-list").textContent;
+    const out = document.createElement("pre");
+    out.id = "overdue-probe";
+    out.textContent = JSON.stringify({ version, dashBar, dashCardText, schedListText });
+    document.body.appendChild(out);
+  }, 600);
+});
+</script>"""
+
+    page_html = (
+        webui.render_index_html()
+        .replace("</head>", fetch_stub + "</head>", 1)
+        .replace("</body>", probe_script + "</body>", 1)
+    )
+    html_path = tmp_path / "overdue_ux.html"
+    html_path.write_text(page_html, encoding="utf-8")
+
+    chrome_dir = tmp_path / "chrome_profile"
+    chrome_dir.mkdir()
+    proc = subprocess.run(
+        [
+            chrome,
+            "--headless",
+            "--no-sandbox",
+            "--disable-gpu",
+            f"--user-data-dir={chrome_dir}",
+            "--window-size=390,844",
+            "--virtual-time-budget=3500",
+            "--dump-dom",
+            html_path.as_uri(),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=True,
+    )
+    match = re.search(r'<pre id="overdue-probe">(.*?)</pre>', proc.stdout, re.S)
+    assert match is not None, f"Probe output not found in DOM (len={len(proc.stdout)})"
+    data = json.loads(html_mod.unescape(match.group(1)))
+
+    assert data["version"] == f"v{__version__}"
+    assert "Automatic backups:" in data["dashBar"]
+    assert "1 overdue" in data["dashBar"]
+    assert "Overdue" in data["dashCardText"]
+    assert "Overdue" in data["schedListText"]
+    assert "Waiting for active hours" in data["schedListText"]
+    assert "Last battery" not in data["schedListText"]

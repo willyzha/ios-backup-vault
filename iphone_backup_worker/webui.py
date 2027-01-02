@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+from iphone_backup_worker import __version__
+
 _INDEX_HTML = r"""<!doctype html>
 <html lang="en">
 <head>
@@ -175,6 +177,21 @@ _INDEX_HTML = r"""<!doctype html>
       letter-spacing: -0.015em;
       white-space: nowrap;
       color: var(--text);
+    }
+    .app-version {
+      display: inline-flex;
+      align-items: center;
+      font-size: 0.68rem;
+      font-weight: 500;
+      line-height: 1;
+      padding: 0.2rem 0.42rem;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface-3);
+      color: var(--muted);
+      white-space: nowrap;
+      flex-shrink: 0;
+      font-variant-numeric: tabular-nums;
     }
     h2 {
       margin: 0 0 0.7rem;
@@ -631,6 +648,29 @@ _INDEX_HTML = r"""<!doctype html>
       box-shadow: var(--shadow-sm);
       margin-bottom: 1.4rem;
       overflow: hidden;
+    }
+    .dash-schedule-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.45rem 0.75rem;
+      padding: 0.52rem 1rem;
+      border-top: 1px solid var(--border);
+      background: var(--surface-3);
+      font-size: 0.82rem;
+      color: var(--text-secondary);
+    }
+    .dash-sched-left {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.48rem;
+      min-width: 0;
+      flex: 1 1 auto;
+    }
+    .dash-sched-text {
+      min-width: 0;
+      overflow-wrap: anywhere;
     }
     .status-progress-track {
       width: 100%;
@@ -1384,6 +1424,9 @@ _INDEX_HTML = r"""<!doctype html>
     }
 
     @media (max-width: 640px) {
+      .brand-lockup { gap: 0.4rem; }
+      .brand-lockup h1 { font-size: 0.92rem; }
+      .app-version { font-size: 0.62rem; padding: 0.16rem 0.34rem; }
       .card { padding: 0.95rem; }
       .grid { grid-template-columns: 1fr; }
       .field-narrow, .field-med {
@@ -1536,6 +1579,7 @@ _INDEX_HTML = r"""<!doctype html>
             <rect x="209" y="276" width="20" height="38" rx="10" ry="10" fill="#38bdf8"/>
           </svg>
           <h1>iOS Backup Vault</h1>
+          <span id="app-version-badge" class="app-version" title="iOS Backup Vault version">__APP_VERSION__</span>
         </div>
         <nav id="main-nav" class="tabs hidden" role="tablist" aria-label="Workspace navigation">
           <button id="tab-btn-dashboard" class="tab-btn active" type="button" role="tab" data-tab="dashboard" aria-selected="true">Dashboard</button>
@@ -1609,6 +1653,14 @@ _INDEX_HTML = r"""<!doctype html>
                 <button id="cancel-keep-btn" class="ghost sm" type="button">Keep Running</button>
               </span>
             </div>
+          </div>
+
+          <div id="dash-schedule-bar" class="dash-schedule-bar">
+            <span class="dash-sched-left">
+              <span id="dash-sched-dot" class="status-dot"></span>
+              <span id="dash-sched-text" class="dash-sched-text">Automatic backups: Loading…</span>
+            </span>
+            <button id="dash-sched-edit-btn" class="link-btn" type="button">Edit schedule</button>
           </div>
 
           <details id="live-log-details" class="log-drawer">
@@ -3551,6 +3603,12 @@ _INDEX_HTML = r"""<!doctype html>
             } else if (d.last_job_status === "failed") {
               pushMeta("Last run failed", "meta-err", fmtLocalTime(d.last_job_at));
             }
+            if (lastSettingsData && lastSettingsData.scheduler_status) {
+              const schedInfo = describeDeviceSchedule(d.name, (lastSettingsData.scheduler_status.devices || {})[d.name] || {}, d, lastSettingsData.scheduler_status, lastSettingsData.settings);
+              if (schedInfo.compactText) {
+                pushMeta(schedInfo.compactText, schedInfo.compactClass, schedInfo.detailText);
+              }
+            }
             metaItems.forEach((sp, idx) => {
               if (idx > 0) {
                 const sep = document.createElement("span");
@@ -3916,6 +3974,220 @@ _INDEX_HTML = r"""<!doctype html>
         $("sched-live-preview").textContent = "Back up " + intervalHuman + ", " + whenPart + "." + batPart + " Retries automatically if you miss the passcode prompt or your phone is away.";
       }
 
+      function fmtUpcomingTime(iso) {
+        if (!iso) return "";
+        const ms = Date.parse(iso);
+        if (Number.isNaN(ms)) return String(iso);
+        try {
+          const target = new Date(ms);
+          const now = new Date();
+          const dayKey = (d) => d.getFullYear() + "-" + d.getMonth() + "-" + d.getDate();
+          const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+          const timeStr = target.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+          if (dayKey(target) === dayKey(now)) return "today at " + timeStr;
+          if (dayKey(target) === dayKey(tomorrow)) return "tomorrow at " + timeStr;
+          return fmtLocalTime(iso);
+        } catch (_) {
+          return fmtLocalTime(iso);
+        }
+      }
+
+      function describeDeviceSchedule(name, ds, devInfo, st, settingsObj) {
+        const entry = ds || {};
+        const schedStatus = st || {};
+        const overrides = (settingsObj && settingsObj.scheduler && settingsObj.scheduler.per_device) ? settingsObj.scheduler.per_device : {};
+        const ov = overrides[name];
+        const globalEnabled = Boolean(schedStatus.enabled);
+        const devEnabled = (typeof entry.schedule_enabled === "boolean")
+          ? entry.schedule_enabled
+          : (globalEnabled && (!ov || ov.enabled !== false));
+        const winEnabled = (typeof entry.window_enabled === "boolean")
+          ? entry.window_enabled
+          : ((ov && typeof ov.window_enabled === "boolean") ? ov.window_enabled : (schedStatus.window_enabled !== false));
+        const winStart = entry.window_start || (ov && ov.window_start) || schedStatus.window_start || "09:00";
+        const winEnd = entry.window_end || (ov && ov.window_end) || schedStatus.window_end || "22:30";
+        const winRange = formatTime12h(winStart) + "\u2013" + formatTime12h(winEnd);
+        const intervalH = entry.interval_hours || (ov && ov.interval_hours) || schedStatus.interval_hours || 24;
+
+        let batteryCheckEnabled = false;
+        if (typeof entry.battery_check_enabled === "boolean") {
+          batteryCheckEnabled = entry.battery_check_enabled;
+        } else {
+          const guardOn = schedStatus.battery_guard_enabled !== false;
+          const minBat = (ov && ov.min_battery_percent != null) ? Number(ov.min_battery_percent) : Number(schedStatus.min_battery_percent != null ? schedStatus.min_battery_percent : 20);
+          const reqChg = (ov && typeof ov.require_charging === "boolean") ? ov.require_charging : Boolean(schedStatus.require_charging);
+          batteryCheckEnabled = guardOn && (minBat > 0 || reqChg);
+        }
+        const hasBatteryReading = entry.last_battery_percent !== null && entry.last_battery_percent !== undefined;
+        const batText = hasBatteryReading
+          ? (String(entry.last_battery_percent) + "%" + (entry.last_is_charging === true ? " (charging)" : (entry.last_is_charging === false ? " (on battery)" : "")))
+          : "Not probed yet";
+
+        if (!devEnabled) {
+          return {
+            enabled: false,
+            isOverdue: false,
+            pillText: "Off",
+            pillClass: "",
+            detailText: "Automatic backups are disabled",
+            showBattery: false,
+            batText,
+            compactText: null,
+            compactClass: "",
+          };
+        }
+
+        const nowMs = Date.now();
+        const lastOkIso = entry.last_succeeded_at_iso || (devInfo && devInfo.last_backup_at) || null;
+        let isOverdue = false;
+        if (typeof entry.is_overdue === "boolean") {
+          isOverdue = entry.is_overdue;
+        } else if (!lastOkIso) {
+          isOverdue = true;
+        } else {
+          const dueMs = Date.parse(lastOkIso) + Number(intervalH) * 3600 * 1000;
+          isOverdue = !Number.isNaN(dueMs) && dueMs <= nowMs;
+        }
+
+        const backoffMs = entry.failure_backoff_until_iso ? Date.parse(entry.failure_backoff_until_iso) : NaN;
+        const retryMs = entry.next_retry_at_iso ? Date.parse(entry.next_retry_at_iso) : NaN;
+        let blockedReason = entry.blocked_reason !== undefined ? entry.blocked_reason : null;
+        if (entry.blocked_reason === undefined) {
+          if (!Number.isNaN(backoffMs) && backoffMs > nowMs) {
+            blockedReason = entry.last_retry_reason === "pairing_expired" ? "pairing_expired" : "failure_backoff";
+          } else if (!Number.isNaN(retryMs) && retryMs > nowMs) {
+            blockedReason = entry.last_retry_reason || "retry_cooldown";
+          }
+        }
+
+        let nextTrigIso = entry.next_trigger_at_iso || null;
+        if (!nextTrigIso) {
+          if (!Number.isNaN(backoffMs) && backoffMs > nowMs) {
+            nextTrigIso = entry.failure_backoff_until_iso;
+          } else if (!Number.isNaN(retryMs) && retryMs > nowMs) {
+            nextTrigIso = entry.next_retry_at_iso;
+          } else if (lastOkIso) {
+            const dueMs = Date.parse(lastOkIso) + Number(intervalH) * 3600 * 1000;
+            if (!Number.isNaN(dueMs) && dueMs > nowMs) nextTrigIso = new Date(dueMs).toISOString();
+          }
+        }
+        const whenTxt = nextTrigIso ? fmtUpcomingTime(nextTrigIso) : "";
+
+        if (blockedReason === "pairing_expired") {
+          return {
+            enabled: true,
+            isOverdue,
+            pillText: "Pairing expired",
+            pillClass: "err",
+            detailText: "Blocked: Wi-Fi pairing expired \u2014 reconnect via USB to re-pair",
+            showBattery: batteryCheckEnabled,
+            batText,
+            compactText: "Pairing expired (USB re-pair)",
+            compactClass: "meta-err",
+          };
+        }
+
+        if (isOverdue) {
+          let detailText = "Ready now \u2014 will start on next check (< 1 min)";
+          let compactText = "Overdue \u00b7 starting soon";
+          if (blockedReason === "outside_window") {
+            detailText = "Waiting for active hours (" + winRange + ")" + (whenTxt ? " \u2014 will trigger " + whenTxt : "");
+            compactText = whenTxt ? ("Overdue \u00b7 triggers " + whenTxt) : ("Overdue \u00b7 waits for " + formatTime12h(winStart));
+          } else if (blockedReason === "passcode_timeout") {
+            detailText = "Missed passcode prompt" + (whenTxt ? " \u2014 retrying " + whenTxt : " \u2014 retrying shortly");
+            compactText = whenTxt ? ("Overdue \u00b7 passcode retry " + whenTxt) : "Overdue \u00b7 retrying passcode";
+          } else if (blockedReason === "device_unreachable") {
+            detailText = "Device unreachable on Wi-Fi" + (whenTxt ? " \u2014 checking again " + whenTxt : " \u2014 retrying shortly");
+            compactText = whenTxt ? ("Overdue \u00b7 Wi-Fi check " + whenTxt) : "Overdue \u00b7 retrying Wi-Fi";
+          } else if (blockedReason === "battery_guard") {
+            const skipDetail = entry.last_skip_reason ? (" (" + entry.last_skip_reason + ")") : "";
+            detailText = "Blocked by battery check" + skipDetail + (whenTxt ? " \u2014 checking again " + whenTxt : "");
+            compactText = whenTxt ? ("Overdue \u00b7 battery check " + whenTxt) : "Overdue \u00b7 battery hold";
+          } else if (blockedReason === "cancelled") {
+            detailText = "Cooling down after cancelled run" + (whenTxt ? " \u2014 next attempt " + whenTxt : "");
+            compactText = whenTxt ? ("Overdue \u00b7 next attempt " + whenTxt) : "Overdue \u00b7 cooling down";
+          } else if (blockedReason === "failure_backoff") {
+            detailText = "Paused after backup failure" + (whenTxt ? " \u2014 retrying " + whenTxt : "");
+            compactText = whenTxt ? ("Overdue \u00b7 retry " + whenTxt) : "Overdue \u00b7 backoff";
+          } else if (blockedReason === "worker_busy") {
+            detailText = "Waiting for current backup job to finish";
+            compactText = "Overdue \u00b7 waiting for active job";
+          }
+          return {
+            enabled: true,
+            isOverdue: true,
+            pillText: "Overdue",
+            pillClass: "warn",
+            detailText,
+            showBattery: batteryCheckEnabled,
+            batText,
+            compactText,
+            compactClass: "meta-warn",
+          };
+        }
+
+        let schedDetail = whenTxt ? ("Next backup " + whenTxt) : "Up to date";
+        if (blockedReason === "outside_window" && whenTxt) {
+          schedDetail = "Next backup " + whenTxt + " (active hours " + winRange + ")";
+        }
+        return {
+          enabled: true,
+          isOverdue: false,
+          pillText: "Scheduled",
+          pillClass: "ok",
+          detailText: schedDetail,
+          showBattery: batteryCheckEnabled,
+          batText,
+          compactText: whenTxt ? ("Next auto " + whenTxt) : null,
+          compactClass: "",
+        };
+      }
+
+      function renderDashboardSchedule(schedStatus, settingsObj) {
+        const dot = $("dash-sched-dot");
+        const txt = $("dash-sched-text");
+        const btn = $("dash-sched-edit-btn");
+        if (!dot || !txt || !btn) return;
+        const st = schedStatus || {};
+        const enabled = Boolean(st.enabled);
+        if (!enabled) {
+          dot.className = "status-dot";
+          txt.textContent = "Automatic backups: Off (manual only)";
+          btn.textContent = "Configure";
+          return;
+        }
+        const winEnabled = st.window_enabled !== false;
+        const intervalHuman = formatIntervalHuman(st.interval_hours || 24);
+        const intervalCap = intervalHuman.charAt(0).toUpperCase() + intervalHuman.slice(1);
+        const whenLabel = winEnabled
+          ? (formatTime12h(st.window_start || "09:00") + "\u2013" + formatTime12h(st.window_end || "22:30"))
+          : "Anytime (24/7)";
+
+        const devs = (lastDevicesData && lastDevicesData.devices) ? lastDevicesData.devices : [];
+        const statusDevices = (st.devices && typeof st.devices === "object") ? st.devices : {};
+        const names = Array.from(new Set([...devs.map((d) => d.name), ...Object.keys(statusDevices)]));
+        let overdueCount = 0;
+        let expiredCount = 0;
+        for (const name of names) {
+          const info = describeDeviceSchedule(name, statusDevices[name] || {}, devs.find((d) => d.name === name), st, settingsObj);
+          if (info.enabled && info.pillClass === "err") expiredCount += 1;
+          else if (info.enabled && info.isOverdue) overdueCount += 1;
+        }
+
+        const parts = [intervalCap, whenLabel];
+        if (expiredCount > 0) {
+          dot.className = "status-dot err";
+          parts.push(expiredCount + " pairing expired");
+        } else if (overdueCount > 0) {
+          dot.className = "status-dot warn";
+          parts.push(overdueCount + " overdue");
+        } else {
+          dot.className = "status-dot ok";
+        }
+        txt.textContent = "Automatic backups: " + parts.join(" \u00b7 ");
+        btn.textContent = "Edit schedule";
+      }
+
       function renderSchedulerStatus(schedStatus, settingsObj) {
         const pill = $("sched-state-pill");
         const summary = $("sched-status-summary");
@@ -3934,10 +4206,10 @@ _INDEX_HTML = r"""<!doctype html>
         } else {
           summary.textContent = intervalCap + " \u00b7 " + formatTime12h(st.window_start || "09:00") + "\u2013" + formatTime12h(st.window_end || "22:30");
         }
+        renderDashboardSchedule(st, settingsObj);
 
         const devs = (lastDevicesData && lastDevicesData.devices) ? lastDevicesData.devices : [];
         const statusDevices = (st.devices && typeof st.devices === "object") ? st.devices : {};
-        const overrides = (settingsObj && settingsObj.scheduler && settingsObj.scheduler.per_device) ? settingsObj.scheduler.per_device : {};
         const names = Array.from(new Set([
           ...devs.map((d) => d.name),
           ...Object.keys(statusDevices),
@@ -3950,56 +4222,22 @@ _INDEX_HTML = r"""<!doctype html>
         for (const name of names) {
           const ds = statusDevices[name] || {};
           const devInfo = devs.find((d) => d.name === name);
-          const ov = overrides[name];
-          const devEnabled = enabled && (!ov || ov.enabled !== false);
-          const devWinEnabled = (ov && typeof ov.window_enabled === "boolean") ? ov.window_enabled : winEnabled;
-          const intervalH = (ov && ov.interval_hours) ? ov.interval_hours : (st.interval_hours || 24);
-          const nowMs = Date.now();
-          const backoffMs = ds.failure_backoff_until_iso ? Date.parse(ds.failure_backoff_until_iso) : NaN;
-          const retryMs = ds.next_retry_at_iso ? Date.parse(ds.next_retry_at_iso) : NaN;
-          const lastOkIso = ds.last_succeeded_at_iso || (devInfo && devInfo.last_backup_at) || null;
-          let nextTxt = devEnabled ? (devWinEnabled ? "Ready in next window" : "Due now") : "Disabled";
-          if (devEnabled && !Number.isNaN(backoffMs) && backoffMs > nowMs) {
-            if (ds.last_retry_reason === "pairing_expired") {
-              nextTxt = "Pairing expired (USB re-pair)";
-            } else {
-              nextTxt = "Failure backoff until " + fmtLocalTime(ds.failure_backoff_until_iso);
-            }
-          } else if (devEnabled && !Number.isNaN(retryMs) && retryMs > nowMs) {
-            if (ds.last_retry_reason === "passcode_timeout") {
-              nextTxt = "Passcode retry at " + fmtLocalTime(ds.next_retry_at_iso);
-            } else if (ds.last_retry_reason === "device_unreachable") {
-              nextTxt = "Wi-Fi retry at " + fmtLocalTime(ds.next_retry_at_iso);
-            } else if (ds.last_retry_reason === "cancelled") {
-              nextTxt = "Cooldown until " + fmtLocalTime(ds.next_retry_at_iso);
-            } else {
-              nextTxt = "Retry at " + fmtLocalTime(ds.next_retry_at_iso);
-            }
-          } else if (devEnabled && lastOkIso) {
-            const nextMs = Date.parse(lastOkIso) + Number(intervalH) * 3600 * 1000;
-            if (!Number.isNaN(nextMs)) {
-              nextTxt = nextMs <= nowMs
-                ? (devWinEnabled ? "Due in window" : "Due now")
-                : ("Due " + fmtLocalTime(new Date(nextMs).toISOString()));
-            }
-          }
+          const info = describeDeviceSchedule(name, ds, devInfo, st, settingsObj);
 
           const card = document.createElement("div");
           card.className = "sched-dev-card";
-          const batStr = (ds.last_battery_percent !== null && ds.last_battery_percent !== undefined)
-            ? (String(ds.last_battery_percent) + "%" + (ds.last_is_charging === true ? " (charging)" : (ds.last_is_charging === false ? " (on battery)" : "")))
-            : "Not probed yet";
-          const skipHtml = ds.last_skip_reason
-            ? ('<div class="sched-skip">Skip: ' + escapeHtml(ds.last_skip_reason) + (ds.last_skip_at_iso ? " (" + escapeHtml(fmtLocalTime(ds.last_skip_at_iso)) + ")" : "") + "</div>")
+          const detailCls = info.pillClass === "err" ? "sched-skip" : "hint";
+          const batHtml = info.showBattery
+            ? ('<div class="hint" style="margin:0.2rem 0 0;">Last battery: ' + escapeHtml(info.batText) + "</div>")
             : "";
           const dispHtml = ds.last_dispatched_at_iso
             ? ('<div class="hint" style="margin:0.2rem 0 0;">Last scheduled run: ' + escapeHtml(fmtLocalTime(ds.last_dispatched_at_iso)) + "</div>")
             : "";
           card.innerHTML =
             '<div class="row-between" style="margin-bottom:0.25rem;"><strong>' + escapeHtml(name) + '</strong>' +
-            '<span class="pill ' + (devEnabled ? "info" : "") + '">' + escapeHtml(nextTxt) + "</span></div>" +
-            '<div class="hint" style="margin:0;">Last battery: ' + escapeHtml(batStr) + "</div>" +
-            skipHtml + dispHtml;
+            '<span class="pill ' + escapeHtml(info.pillClass) + '">' + escapeHtml(info.pillText) + "</span></div>" +
+            '<div class="' + detailCls + '" style="margin:0;">' + escapeHtml(info.detailText) + "</div>" +
+            batHtml + dispHtml;
           list.appendChild(card);
         }
       }
@@ -4035,6 +4273,9 @@ _INDEX_HTML = r"""<!doctype html>
         updateSchedFormVisibility();
         renderPerDeviceOverrides(settings);
         renderSchedulerStatus(payload.scheduler_status, settings);
+        if (lastDevicesData) {
+          renderDevices(lastDevicesData, Boolean(lastBusy));
+        }
 
         const notifEnabled = Boolean(notif.enabled);
         const provider = notif.provider || "none";
@@ -4249,6 +4490,13 @@ _INDEX_HTML = r"""<!doctype html>
       $("refresh-btn").addEventListener("click", () => refreshAll());
       $("goto-pair-btn").addEventListener("click", () => switchTab("setup", { focusId: "pair-name" }));
       $("settings-goto-pair-btn").addEventListener("click", () => switchTab("setup", { focusId: "pair-name" }));
+      $("dash-sched-edit-btn").addEventListener("click", () => {
+        switchTab("settings");
+        setTimeout(() => {
+          const el = $("scheduler-card");
+          if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+        }, 40);
+      });
 
       $("cancel-btn").addEventListener("click", () => {
         $("cancel-btn").classList.add("hidden");
@@ -4680,4 +4928,4 @@ _INDEX_HTML = r"""<!doctype html>
 
 def render_index_html() -> str:
     """Return the self-contained local Web UI HTML."""
-    return _INDEX_HTML
+    return _INDEX_HTML.replace("__APP_VERSION__", f"v{__version__}")

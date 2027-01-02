@@ -9,7 +9,7 @@ import os
 import threading
 import time
 from collections.abc import Callable
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -72,6 +72,29 @@ def is_within_time_window(local_dt: datetime, window_start: str, window_end: str
     if start_min < end_min:
         return start_min <= cur_min < end_min
     return cur_min >= start_min or cur_min < end_min
+
+
+def next_window_open_ts(now: float, window_start: str, window_end: str, tz_name: str) -> float:
+    """Return `now` if inside the active window, else the next epoch timestamp when it opens."""
+    tz = ZoneInfo(tz_name)
+    local_dt = datetime.fromtimestamp(now, tz=tz)
+    if is_within_time_window(local_dt, window_start, window_end):
+        return now
+    start_h_str, start_m_str = window_start.split(":", 1)
+    start_h, start_m = int(start_h_str), int(start_m_str)
+    cand = local_dt.replace(hour=start_h, minute=start_m, second=0, microsecond=0)
+    if cand.timestamp() <= now:
+        next_day = local_dt.date() + timedelta(days=1)
+        cand = datetime(
+            next_day.year,
+            next_day.month,
+            next_day.day,
+            start_h,
+            start_m,
+            0,
+            tzinfo=tz,
+        )
+    return cand.timestamp()
 
 
 def _empty_device_state(first_seen_at: float) -> dict[str, Any]:
@@ -553,15 +576,25 @@ class BackupScheduler:
             return self.get_status()
 
     def get_status(self) -> dict[str, Any]:
-        """Return scheduler runtime status and per-device state for /api/settings."""
+        """Return scheduler runtime status and per-device diagnostics for /api/settings."""
+        now = float(self._now_fn())
+        get_last_fn = getattr(self.manager, "get_last_job_by_device", None)
+        last_jobs: dict[str, dict[str, Any]] = get_last_fn() if callable(get_last_fn) else {}
+        get_status_fn = getattr(self.manager, "get_status", None)
+        mgr_status: dict[str, Any] = get_status_fn() if callable(get_status_fn) else {}
+        busy = bool(mgr_status.get("busy", False))
+
         with self._lock:
             sched_cfg = copy.deepcopy(
                 self._settings.get("scheduler") or default_settings()["scheduler"]
             )
             running = bool(self._thread is not None and self._thread.is_alive())
+            state_devices = self._state.get("devices") or {}
+            all_names = sorted(set(self.config.devices) | set(state_devices))
             devices_copy: dict[str, dict[str, Any]] = {}
-            for dev_name, entry in sorted((self._state.get("devices") or {}).items()):
-                item = dict(entry)
+            for dev_name in all_names:
+                raw_entry = state_devices.get(dev_name)
+                item = dict(raw_entry) if isinstance(raw_entry, dict) else {}
                 for ts_key in (
                     "last_succeeded_at",
                     "last_dispatched_at",
@@ -572,6 +605,87 @@ class BackupScheduler:
                     "last_overdue_alert_at",
                 ):
                     item[f"{ts_key}_iso"] = _epoch_to_iso(item.get(ts_key))
+
+                eff = _effective_device_scheduler(sched_cfg, dev_name)
+                dev_enabled = bool(eff["enabled"])
+                win_enabled = bool(eff["window_enabled"])
+                win_start = str(eff["window_start"])
+                win_end = str(eff["window_end"])
+                tz_name = str(eff["timezone"])
+                interval_hours = int(eff["interval_hours"])
+                interval_seconds = float(interval_hours) * 3600.0
+                battery_check_enabled = bool(eff["battery_guard_enabled"]) and (
+                    int(eff["min_battery_percent"]) > 0 or bool(eff["require_charging"])
+                )
+                local_dt = datetime.fromtimestamp(now, tz=ZoneInfo(tz_name))
+                in_active_window = (
+                    True if not win_enabled else is_within_time_window(local_dt, win_start, win_end)
+                )
+
+                last_succeeded_ts = _effective_last_succeeded_ts(item, last_jobs.get(dev_name))
+                if last_succeeded_ts is not None and not item.get("last_succeeded_at_iso"):
+                    item["last_succeeded_at_iso"] = _epoch_to_iso(last_succeeded_ts)
+                next_due_ts = (
+                    (last_succeeded_ts + interval_seconds)
+                    if last_succeeded_ts is not None
+                    else None
+                )
+                is_overdue = bool(
+                    dev_enabled
+                    and (last_succeeded_ts is None or (now - last_succeeded_ts) >= interval_seconds)
+                )
+
+                raw_backoff = item.get("failure_backoff_until")
+                backoff_until = (
+                    float(raw_backoff)
+                    if isinstance(raw_backoff, (int, float)) and not isinstance(raw_backoff, bool)
+                    else None
+                )
+                raw_retry = item.get("next_retry_at")
+                next_retry_at = (
+                    float(raw_retry)
+                    if isinstance(raw_retry, (int, float)) and not isinstance(raw_retry, bool)
+                    else None
+                )
+                retry_reason = item.get("last_retry_reason")
+
+                blocked_reason: str | None = None
+                if dev_enabled:
+                    if backoff_until is not None and backoff_until > now:
+                        if retry_reason == "pairing_expired":
+                            blocked_reason = "pairing_expired"
+                        else:
+                            blocked_reason = "failure_backoff"
+                    elif next_retry_at is not None and next_retry_at > now:
+                        blocked_reason = str(retry_reason or "retry_cooldown")
+                    elif is_overdue and win_enabled and not in_active_window:
+                        blocked_reason = "outside_window"
+                    elif is_overdue and busy:
+                        blocked_reason = "worker_busy"
+
+                next_trigger_ts: float | None = None
+                if dev_enabled and blocked_reason != "pairing_expired":
+                    earliest = now if is_overdue else (next_due_ts if next_due_ts else now)
+                    if backoff_until is not None and backoff_until > earliest:
+                        earliest = backoff_until
+                    if next_retry_at is not None and next_retry_at > earliest:
+                        earliest = next_retry_at
+                    if win_enabled:
+                        earliest = next_window_open_ts(earliest, win_start, win_end, tz_name)
+                    next_trigger_ts = earliest
+
+                item["schedule_enabled"] = dev_enabled
+                item["window_enabled"] = win_enabled
+                item["window_start"] = win_start
+                item["window_end"] = win_end
+                item["timezone"] = tz_name
+                item["interval_hours"] = interval_hours
+                item["battery_check_enabled"] = battery_check_enabled
+                item["in_active_window"] = in_active_window
+                item["is_overdue"] = is_overdue
+                item["next_due_at_iso"] = _epoch_to_iso(next_due_ts)
+                item["blocked_reason"] = blocked_reason
+                item["next_trigger_at_iso"] = _epoch_to_iso(next_trigger_ts)
                 devices_copy[dev_name] = item
 
         return {
