@@ -3817,251 +3817,130 @@ def test_webui_mobile_topbar_no_overlap_with_inhibit_and_lock(tmp_path: Path) ->
     if chrome is None:
         pytest.skip("google-chrome not installed")
 
-    import base64
-    import os
-    import socket
-    import struct
-    import time
-    import urllib.request
-    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    import html as html_mod
 
-    class _Handler(BaseHTTPRequestHandler):
-        def log_message(self, *_args: object) -> None:
-            return
+    fetch_stub = r"""<script>
+window.fetch = async (url) => {
+  const path = String(url).split("?")[0];
+  let data = {};
+  if (path === "/health") {
+    data = { status: "ok" };
+  } else if (path === "/api/auth-info") {
+    data = { auth_required: false };
+  } else if (path === "/status") {
+    data = {
+      state: "busy",
+      busy: true,
+      inhibit_active: true,
+      configured_devices: ["willy-iphone"],
+      current_job: {
+        job_id: "job-1",
+        device: "willy-iphone",
+        status: "running",
+        stage: "backup",
+        started_at: "2026-12-31T00:00:00Z",
+        duration_seconds: 60,
+        progress_percent: 50,
+        progress_detail: "Transferring",
+      },
+      last_job: null,
+    };
+  } else if (path === "/api/devices") {
+    data = { restic_password_configured: true, devices: [] };
+  } else if (path === "/api/history") {
+    data = { jobs: [] };
+  } else if (path === "/api/settings") {
+    data = {
+      settings: { scheduler: {}, notifications: {} },
+      scheduler_status: { enabled: false, devices: {} },
+    };
+  }
+  return new Response(JSON.stringify(data), {
+    status: 200,
+    headers: { "Content-Type": "application/json" },
+  });
+};
+</script>"""
 
-        def _send_json(self, code: int, obj: object) -> None:
-            body = json.dumps(obj).encode("utf-8")
-            self.send_response(code)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
+    probe_script = r"""<script>
+window.addEventListener("load", () => {
+  setTimeout(() => {
+    const rect = (sel) => {
+      const el = document.querySelector(sel);
+      if (!el) return null;
+      const cs = getComputedStyle(el);
+      if (cs.display === "none" || cs.visibility === "hidden" || el.classList.contains("hidden")) {
+        return null;
+      }
+      const b = el.getBoundingClientRect();
+      return { left: b.left, right: b.right, top: b.top, bottom: b.bottom };
+    };
+    const overlaps = (a, b) => (
+      a && b && !(
+        a.right <= b.left + 1 ||
+        b.right <= a.left + 1 ||
+        a.bottom <= b.top + 1 ||
+        b.bottom <= a.top + 1
+      )
+    );
+    const check = () => {
+      const brand = rect(".brand-lockup h1");
+      const items = ["#health-pill", "#inhibit-pill", "#theme-toggle-btn", "#lock-btn"];
+      const hits = [];
+      for (const sel of items) {
+        const box = rect(sel);
+        if (overlaps(brand, box)) hits.push([sel, brand, box]);
+      }
+      return {
+        overflowX: document.documentElement.scrollWidth > window.innerWidth,
+        hits,
+      };
+    };
+    const res1 = check();
+    document.getElementById("lock-btn").classList.remove("hidden");
+    const res2 = check();
+    const out = document.createElement("pre");
+    out.id = "mobile-topbar-probe";
+    out.textContent = JSON.stringify({ res1, res2 });
+    document.body.appendChild(out);
+  }, 500);
+});
+</script>"""
 
-        def do_GET(self) -> None:
-            path = self.path.split("?")[0]
-            if path in ("/", "/index.html"):
-                body = webui.render_index_html().encode("utf-8")
-                self.send_response(200)
-                self.send_header("Content-Type", "text/html; charset=utf-8")
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
-            elif path == "/health":
-                self._send_json(200, {"status": "ok"})
-            elif path == "/api/auth-info":
-                self._send_json(200, {"auth_required": False})
-            elif path == "/status":
-                self._send_json(
-                    200,
-                    {
-                        "state": "busy",
-                        "busy": True,
-                        "inhibit_active": True,
-                        "configured_devices": ["willy-iphone"],
-                        "current_job": {
-                            "job_id": "job-1",
-                            "device": "willy-iphone",
-                            "status": "running",
-                            "stage": "backup",
-                            "started_at": "2026-12-31T00:00:00Z",
-                            "duration_seconds": 60,
-                            "progress_percent": 50,
-                            "progress_detail": "Transferring",
-                        },
-                        "last_job": None,
-                    },
-                )
-            elif path == "/api/devices":
-                self._send_json(200, {"restic_password_configured": True, "devices": []})
-            elif path == "/api/history":
-                self._send_json(200, {"jobs": []})
-            elif path == "/api/settings":
-                self._send_json(
-                    200,
-                    {
-                        "settings": {"scheduler": {}, "notifications": {}},
-                        "scheduler_status": {"enabled": False, "devices": {}},
-                    },
-                )
-            else:
-                self._send_json(404, {"error": "not_found"})
-
-    srv = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
-    srv_port = srv.server_address[1]
-    srv_thread = threading.Thread(target=srv.serve_forever, daemon=True)
-    srv_thread.start()
-
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        cdp_port = s.getsockname()[1]
+    # Note: use file:// URL (not http://127.0.0.1) so Chrome runs deterministically in CI/sandboxes.
+    page_html = (
+        webui.render_index_html()
+        .replace("</head>", fetch_stub + "</head>", 1)
+        .replace("</body>", probe_script + "</body>", 1)
+    )
+    html_path = tmp_path / "mobile_topbar.html"
+    html_path.write_text(page_html, encoding="utf-8")
 
     chrome_dir = tmp_path / "chrome_profile"
     chrome_dir.mkdir()
-    proc = subprocess.Popen(
+    proc = subprocess.run(
         [
             chrome,
-            "--headless=new",
+            "--headless",
             "--no-sandbox",
             "--disable-gpu",
-            f"--remote-debugging-port={cdp_port}",
             f"--user-data-dir={chrome_dir}",
             "--window-size=390,844",
-            "about:blank",
+            "--virtual-time-budget=3500",
+            "--dump-dom",
+            html_path.as_uri(),
         ],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=True,
     )
-
-    sock: socket.socket | None = None
-    try:
-        ws_url = None
-        for _ in range(50):
-            try:
-                with urllib.request.urlopen(f"http://127.0.0.1:{cdp_port}/json", timeout=1) as resp:
-                    for tgt in json.loads(resp.read().decode("utf-8")):
-                        if tgt.get("type") == "page":
-                            ws_url = tgt["webSocketDebuggerUrl"]
-                            break
-                if ws_url:
-                    break
-            except Exception:
-                time.sleep(0.1)
-        assert ws_url is not None
-
-        host_port, ws_path = ws_url[5:].split("/", 1)
-        host, port_s = host_port.split(":")
-        sock = socket.create_connection((host, int(port_s)), timeout=10)
-        ws_key = base64.b64encode(os.urandom(16)).decode("ascii")
-        sock.sendall(
-            (
-                f"GET /{ws_path} HTTP/1.1\r\n"
-                f"Host: {host_port}\r\n"
-                "Upgrade: websocket\r\n"
-                "Connection: Upgrade\r\n"
-                f"Sec-WebSocket-Key: {ws_key}\r\n"
-                "Sec-WebSocket-Version: 13\r\n\r\n"
-            ).encode("ascii")
-        )
-        buf = b""
-        while b"\r\n\r\n" not in buf:
-            buf += sock.recv(4096)
-        extra = buf.split(b"\r\n\r\n", 1)[1]
-
-        def _recv_exact(n: int) -> bytes:
-            nonlocal extra
-            out = bytearray()
-            if extra:
-                take = extra[:n]
-                out.extend(take)
-                extra = extra[n:]
-            while len(out) < n:
-                chunk = sock.recv(n - len(out))
-                if not chunk:
-                    raise EOFError("WebSocket closed")
-                out.extend(chunk)
-            return bytes(out)
-
-        msg_id = 0
-
-        def _cdp(method: str, params: dict[str, object] | None = None) -> dict[str, object]:
-            nonlocal msg_id
-            msg_id += 1
-            cid = msg_id
-            data = json.dumps({"id": cid, "method": method, "params": params or {}}).encode("utf-8")
-            mask = os.urandom(4)
-            hdr = bytearray([0x81])
-            if len(data) < 126:
-                hdr.append(0x80 | len(data))
-            elif len(data) < 65536:
-                hdr.append(0x80 | 126)
-                hdr.extend(struct.pack("!H", len(data)))
-            else:
-                hdr.append(0x80 | 127)
-                hdr.extend(struct.pack("!Q", len(data)))
-            hdr.extend(mask)
-            masked = bytes(b ^ mask[i % 4] for i, b in enumerate(data))
-            sock.sendall(bytes(hdr) + masked)
-            while True:
-                b1, b2 = _recv_exact(2)
-                op = b1 & 0x0F
-                length = b2 & 0x7F
-                if length == 126:
-                    length = struct.unpack("!H", _recv_exact(2))[0]
-                elif length == 127:
-                    length = struct.unpack("!Q", _recv_exact(8))[0]
-                if b2 & 0x80:
-                    _ = _recv_exact(4)
-                payload = _recv_exact(length)
-                if op != 1:
-                    continue
-                msg = json.loads(payload.decode("utf-8"))
-                if msg.get("id") == cid:
-                    return msg.get("result", {})
-
-        _cdp("Page.enable")
-        _cdp("Runtime.enable")
-        _cdp(
-            "Emulation.setDeviceMetricsOverride",
-            {"width": 390, "height": 844, "deviceScaleFactor": 1, "mobile": True},
-        )
-        _cdp("Page.navigate", {"url": f"http://127.0.0.1:{srv_port}/"})
-        time.sleep(0.5)
-
-        probe_js = """(() => {
-          const r = (id) => {
-            const el = typeof id === 'string' ? document.querySelector(id) : id;
-            if (!el) return null;
-            const cs = getComputedStyle(el);
-            if (
-              cs.display === 'none' ||
-              cs.visibility === 'hidden' ||
-              el.classList.contains('hidden')
-            ) return null;
-            const b = el.getBoundingClientRect();
-            return { left: b.left, right: b.right, top: b.top, bottom: b.bottom };
-          };
-          const overlaps = (a, b) => (
-            a && b && !(
-              a.right <= b.left + 1 ||
-              b.right <= a.left + 1 ||
-              a.bottom <= b.top + 1 ||
-              b.bottom <= a.top + 1
-            )
-          );
-          const brand = r('.brand-lockup h1');
-          const items = ['#health-pill', '#inhibit-pill', '#theme-toggle-btn', '#lock-btn'];
-          const hits = [];
-          for (const sel of items) {
-            const box = r(sel);
-            if (overlaps(brand, box)) hits.push([sel, brand, box]);
-          }
-          return {
-            overflowX: document.documentElement.scrollWidth > window.innerWidth,
-            hits,
-          };
-        })()"""
-
-        res1 = _cdp("Runtime.evaluate", {"expression": probe_js, "returnByValue": True})["result"][
-            "value"
-        ]
-        assert not res1["overflowX"]
-        assert res1["hits"] == [], f"Mobile topbar overlap with inhibit active: {res1['hits']}"
-
-        # Also simulate bearer-auth mode where #lock-btn is visible alongside #inhibit-pill
-        _cdp(
-            "Runtime.evaluate",
-            {"expression": "document.getElementById('lock-btn').classList.remove('hidden')"},
-        )
-        res2 = _cdp("Runtime.evaluate", {"expression": probe_js, "returnByValue": True})["result"][
-            "value"
-        ]
-        assert not res2["overflowX"]
-        assert res2["hits"] == [], f"Mobile topbar overlap with inhibit + lock: {res2['hits']}"
-    finally:
-        if sock is not None:
-            sock.close()
-        proc.terminate()
-        proc.wait(timeout=5)
-        srv.shutdown()
-        srv.server_close()
-        srv_thread.join(timeout=2.0)
+    match = re.search(r'<pre id="mobile-topbar-probe">(.*?)</pre>', proc.stdout, re.S)
+    assert match is not None, f"Probe output not found in DOM (len={len(proc.stdout)})"
+    data = json.loads(html_mod.unescape(match.group(1)))
+    res1 = data["res1"]
+    res2 = data["res2"]
+    assert not res1["overflowX"]
+    assert res1["hits"] == [], f"Mobile topbar overlap with inhibit active: {res1['hits']}"
+    assert not res2["overflowX"]
+    assert res2["hits"] == [], f"Mobile topbar overlap with inhibit + lock: {res2['hits']}"
