@@ -903,7 +903,6 @@ _INDEX_HTML = r"""<!doctype html>
       overflow-wrap: anywhere;
       word-break: break-word;
     }
-    .ip-input { max-width: 210px; min-width: 150px; }
 
     /* Recent Activity Table */
     .history-table-wrap { overflow-x: auto; }
@@ -1387,7 +1386,7 @@ _INDEX_HTML = r"""<!doctype html>
     @media (max-width: 640px) {
       .card { padding: 0.95rem; }
       .grid { grid-template-columns: 1fr; }
-      .field-narrow, .field-med, .ip-input {
+      .field-narrow, .field-med {
         max-width: none;
         width: 100%;
       }
@@ -1842,10 +1841,6 @@ _INDEX_HTML = r"""<!doctype html>
                 <input id="pair-name" type="text" placeholder="my-iphone" pattern="[A-Za-z0-9][A-Za-z0-9._-]{0,63}" required>
               </div>
               <div class="field">
-                <label for="pair-ip">Static LAN IP (optional, recommended for Wi-Fi backups)</label>
-                <input id="pair-ip" type="text" placeholder="192.168.1.50">
-              </div>
-              <div class="field">
                 <label for="pair-udid">UDID (leave blank to auto-detect single USB device)</label>
                 <input id="pair-udid" type="text" class="mono" placeholder="Auto-detected on pair">
               </div>
@@ -1896,7 +1891,7 @@ _INDEX_HTML = r"""<!doctype html>
             <button id="settings-goto-pair-btn" class="link-btn" type="button">+ Pair Device</button>
           </div>
           <p class="hint">
-            Assign each device's static LAN IP (updates the snippets below live) or remove a device from <code>devices.json</code> without deleting backup files on disk.
+            Paired devices registered in <code>devices.json</code>. Removing a device stops tracking it without deleting backup files on disk.
           </p>
           <div id="manage-devices-list"><p class="hint" style="margin:0;">No devices paired yet.</p></div>
         </section>
@@ -2338,7 +2333,6 @@ _INDEX_HTML = r"""<!doctype html>
       let replaceResticOpen = false;
       let selectedUsbUdid = "";
       let lastScannedAt = 0;
-      const dirtyIps = {};
       const confirmRemoveTimers = {};
       const confirmRemoveActive = {};
 
@@ -3387,24 +3381,16 @@ _INDEX_HTML = r"""<!doctype html>
           list.innerHTML = '<p class="hint" style="margin:0;">No devices paired yet. Use the Pair &amp; Setup tab to add one.</p>';
           return;
         }
-        const activeEl = document.activeElement;
-        const focusedDevice = (activeEl && activeEl.dataset && activeEl.dataset.ipDevice) || null;
-        const selStart = focusedDevice && typeof activeEl.selectionStart === "number" ? activeEl.selectionStart : null;
-        const selEnd = focusedDevice && typeof activeEl.selectionEnd === "number" ? activeEl.selectionEnd : null;
-
         list.innerHTML = "";
         for (const d of devs) {
           const card = document.createElement("div");
           card.className = "device-card";
           card.id = "manage-dev-" + d.name;
-          const serverIp = d.ip || "";
-          const currentVal = Object.prototype.hasOwnProperty.call(dirtyIps, d.name) ? dirtyIps[d.name] : serverIp;
-          const isDirty = currentVal !== serverIp;
           const confirming = Boolean(confirmRemoveActive[d.name]);
 
-          const top = document.createElement("div");
-          top.className = "row-between";
-          top.style.marginBottom = "0.55rem";
+          const row = document.createElement("div");
+          row.className = "row-between";
+
           const titleWrap = document.createElement("div");
           titleWrap.className = "row";
           const strong = document.createElement("strong");
@@ -3415,73 +3401,7 @@ _INDEX_HTML = r"""<!doctype html>
           udidSpan.textContent = d.udid;
           titleWrap.appendChild(strong);
           titleWrap.appendChild(udidSpan);
-          top.appendChild(titleWrap);
-
-          if (isDirty) {
-            const unsaved = document.createElement("span");
-            unsaved.className = "pill warn unsaved-pill";
-            unsaved.textContent = "Unsaved";
-            top.appendChild(unsaved);
-          }
-          card.appendChild(top);
-
-          const actions = document.createElement("div");
-          actions.className = "row-between";
-
-          const ipGroup = document.createElement("div");
-          ipGroup.className = "row form-stack-mobile";
-          ipGroup.style.flex = "1 1 260px";
-          const ipInput = document.createElement("input");
-          ipInput.type = "text";
-          ipInput.className = "ip-input";
-          ipInput.dataset.ipDevice = d.name;
-          ipInput.value = currentVal;
-          ipInput.placeholder = "Static IP (e.g. 192.168.1.50)";
-          const saveIpBtn = document.createElement("button");
-          saveIpBtn.type = "button";
-          saveIpBtn.className = "secondary sm";
-          saveIpBtn.textContent = "Save IP";
-
-          const doSaveIp = async () => {
-            const newIp = ipInput.value.trim();
-            saveIpBtn.disabled = true;
-            try {
-              await api("POST", "/api/devices/update-ip", { name: d.name, ip: newIp });
-              delete dirtyIps[d.name];
-              showToast("Updated IP for " + d.name + (newIp ? " (" + newIp + ")" : ""), "ok");
-              await refreshDevices();
-            } catch (e) {
-              showToast(e.message, "err");
-            } finally {
-              saveIpBtn.disabled = false;
-            }
-          };
-
-          ipInput.addEventListener("input", () => {
-            if (ipInput.value === serverIp) delete dirtyIps[d.name];
-            else dirtyIps[d.name] = ipInput.value;
-            let badge = top.querySelector(".unsaved-pill");
-            const nowDirty = Object.prototype.hasOwnProperty.call(dirtyIps, d.name);
-            if (nowDirty && !badge) {
-              badge = document.createElement("span");
-              badge.className = "pill warn unsaved-pill";
-              badge.textContent = "Unsaved";
-              top.appendChild(badge);
-            } else if (!nowDirty && badge) {
-              badge.remove();
-            }
-          });
-          ipInput.addEventListener("keydown", (ev) => {
-            if (ev.key === "Enter") {
-              ev.preventDefault();
-              doSaveIp();
-            }
-          });
-          saveIpBtn.onclick = doSaveIp;
-
-          ipGroup.appendChild(ipInput);
-          ipGroup.appendChild(saveIpBtn);
-          actions.appendChild(ipGroup);
+          row.appendChild(titleWrap);
 
           const remGroup = document.createElement("div");
           remGroup.className = "row";
@@ -3494,7 +3414,6 @@ _INDEX_HTML = r"""<!doctype html>
             confirmBtn.onclick = async () => {
               if (confirmRemoveTimers[d.name]) clearTimeout(confirmRemoveTimers[d.name]);
               delete confirmRemoveActive[d.name];
-              delete dirtyIps[d.name];
               try {
                 await api("DELETE", "/api/devices/" + encodeURIComponent(d.name));
                 showToast("Removed " + d.name + " from devices.json (files on disk kept).", "ok");
@@ -3532,16 +3451,9 @@ _INDEX_HTML = r"""<!doctype html>
             };
             remGroup.appendChild(delBtn);
           }
-          actions.appendChild(remGroup);
-          card.appendChild(actions);
+          row.appendChild(remGroup);
+          card.appendChild(row);
           list.appendChild(card);
-
-          if (focusedDevice === d.name) {
-            ipInput.focus();
-            if (selStart !== null && selEnd !== null) {
-              try { ipInput.setSelectionRange(selStart, selEnd); } catch (_) {}
-            }
-          }
         }
       }
 
@@ -4518,16 +4430,14 @@ _INDEX_HTML = r"""<!doctype html>
       $("pair-form").addEventListener("submit", async (ev) => {
         ev.preventDefault();
         const name = $("pair-name").value.trim();
-        const ip = $("pair-ip").value.trim();
         const udid = $("pair-udid").value.trim();
         $("pair-error-box").classList.add("hidden");
         $("pair-submit").disabled = true;
         showToast("Pairing '" + name + "' over USB\u2026 Unlock the phone and tap Trust if prompted.", "info");
         try {
-          const res = await api("POST", "/api/pair", { name, ip: ip || null, udid: udid || null });
+          const res = await api("POST", "/api/pair", { name, udid: udid || null });
           showToast("Paired '" + res.device.name + "' (UDID " + res.device.udid + ") and enabled Wi-Fi sync!", "ok");
           $("pair-name").value = "";
-          $("pair-ip").value = "";
           $("pair-udid").value = "";
           selectedUsbUdid = "";
           await refreshDevices();
