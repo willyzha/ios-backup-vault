@@ -1510,9 +1510,8 @@ def test_webui_embedded_javascript_has_valid_string_escapes(tmp_path: Path) -> N
     assert len(scripts) >= 2
     combined_script = "\n".join(scripts)
 
-    assert r"\n# Run on both 192.168.1.12 and 192.168.1.11:\n" in combined_script
-    assert r'{\n    name = "' in combined_script
-    assert r'}).join("\n");' in combined_script
+    assert r'\\\n  -H "Authorization: Bearer <WORKER_AUTH_TOKEN>"' in combined_script
+    assert r'}).join("\n\n");' in combined_script
 
     for idx, script in enumerate(scripts):
         _assert_valid_js_string_escapes(script, f"script[{idx}]")
@@ -3040,7 +3039,9 @@ def test_webui_branding_invariants_forms_and_offline_safety() -> None:
     assert '<link rel="apple-touch-icon" href="/apple-touch-icon.png">' in html
     assert '<svg class="brand-icon"' in html
     assert "<h1>iOS Backup Vault</h1>" in html
-    assert 'details id="homelab-snippets-details"' in html
+    assert 'details id="api-snippets-details"' in html
+    for removed in ("kir-pi", "kir-router", "rpi-set-iphone-backup", "Pikachu", "dhcp.nix"):
+        assert removed not in html
 
     # Zero external CDN links in head/markup
     assert not re.search(r"<(?:script|link|img)\b[^>]+https?://", html, re.IGNORECASE)
@@ -3380,17 +3381,17 @@ def test_scheduler_disabled_by_default_window_cooldowns_single_flight_and_manual
     assert len(battery_calls) == 2
     assert started_jobs == [("willy-iphone", False)]
 
-    # 4. Failure 60m backoff, cleared on succeeded
+    # 4. General failure 60m backoff, cleared on succeeded
     fail_res = runner.JobResult(
         job_id="j-fail",
         device="willy-iphone",
         status="failed",
-        error_code="device_unreachable",
-        error_message="offline",
+        error_code="backup_failed",
+        error_message="backup error",
         started_at="2026-12-31T12:17:00Z",
         finished_at="2026-12-31T12:18:00Z",
         duration_seconds=60,
-        stage="tunnel",
+        stage="backup",
         backup_bytes=None,
     )
     sched.on_job_finished(fail_res, job_type="backup")
@@ -3944,3 +3945,275 @@ window.addEventListener("load", () => {
     assert res1["hits"] == [], f"Mobile topbar overlap with inhibit active: {res1['hits']}"
     assert not res2["overflowX"]
     assert res2["hits"] == [], f"Mobile topbar overlap with inhibit + lock: {res2['hits']}"
+
+
+def test_smart_scheduler_wake_catchup_retry_loops_and_notifications(tmp_path: Path) -> None:
+    from datetime import datetime, timezone
+
+    from iphone_backup_worker import battery, notifications, scheduler
+
+    cfg = _make_config(tmp_path)
+    wall = {"t": datetime(2026, 12, 30, 12, 0, tzinfo=timezone.utc).timestamp()}
+    mono = {"t": 100.0}
+    started_jobs: list[str] = []
+    battery_calls: list[str] = []
+
+    class _FakeManager:
+        def __init__(self) -> None:
+            self.busy = False
+            self.last_jobs: dict[str, dict[str, object]] = {
+                "willy-iphone": {"last_succeeded_at": "2026-12-30T11:00:00Z"}
+            }
+
+        def reload_devices(self) -> None:
+            pass
+
+        def get_status(self) -> dict[str, object]:
+            return {"busy": self.busy}
+
+        def get_last_job_by_device(self) -> dict[str, dict[str, object]]:
+            return self.last_jobs
+
+        def start_backup(
+            self,
+            device_name: str,
+            ip_hint: str | None = None,
+            passcode_wait_timeout: int | None = None,
+            usb_mode: bool = False,
+        ) -> dict[str, str]:
+            _ = (ip_hint, passcode_wait_timeout, usb_mode)
+            started_jobs.append(device_name)
+            return {
+                "status": "accepted",
+                "job_id": f"sched-{len(started_jobs)}",
+                "device": device_name,
+            }
+
+    mgr = _FakeManager()
+    battery_mode = {"reachable": True}
+
+    def fake_battery_query(udid: str, ip: str | None = None) -> battery.BatteryStatus:
+        _ = ip
+        battery_calls.append(udid)
+        if not battery_mode["reachable"]:
+            raise battery.BatteryProbeError("device unreachable")
+        return battery.BatteryStatus(
+            battery_percent=85,
+            is_charging=True,
+            external_connected=True,
+            source="remotepairing",
+            raw={},
+        )
+
+    config.save_settings(
+        cfg,
+        {
+            "scheduler": {
+                "enabled": True,
+                "window_enabled": False,
+                "window_start": "09:00",
+                "window_end": "22:30",
+                "timezone": "UTC",
+                "interval_hours": 24,
+                "passcode_retry_minutes": 12,
+                "unreachable_retry_minutes": 8,
+                "battery_guard_enabled": True,
+                "min_battery_percent": 20,
+                "require_charging": False,
+            },
+            "notifications": {
+                "enabled": True,
+                "provider": "generic",
+                "generic_webhook_url": "https://hooks.example.com/hook",
+                "events": {"success": True, "failure": True, "pairing_expired": True},
+            },
+        },
+    )
+
+    sched = scheduler.BackupScheduler(
+        cfg,
+        mgr,
+        battery_query=fake_battery_query,
+        now_fn=lambda: wall["t"],
+        mono_fn=lambda: mono["t"],
+        tick_interval_seconds=3600.0,
+        startup_delay_seconds=0.0,
+    )
+
+    # 1. Recent backup -> not due yet
+    sched.tick_once()
+    assert started_jobs == []
+
+    # 2. Simulate 2-day host S3 sleep (wall jumps +48h while mono advances +5s) at 03:00 UTC
+    wall["t"] = datetime(2027, 1, 1, 3, 0, tzinfo=timezone.utc).timestamp()
+    mono["t"] += 5.0
+    st = sched.tick_once()
+    assert st["last_wake_detected_at_iso"] == "2027-01-01T03:00:00Z"
+    assert st["window_enabled"] is False
+    # window_enabled=False catches up immediately even at 03:00 UTC
+    assert started_jobs == ["willy-iphone"]
+
+    # 3. passcode_timeout uses passcode_retry_minutes (12m) and increments consecutive_retries
+    def _res(status: str, error_code: str | None = None) -> runner.JobResult:
+        return runner.JobResult(
+            job_id="j-smart",
+            device="willy-iphone",
+            status=status,
+            error_code=error_code,
+            error_message=error_code,
+            started_at="2027-01-01T03:00:00Z",
+            finished_at="2027-01-01T03:05:00Z",
+            duration_seconds=300,
+            stage="backup",
+            backup_bytes=1024 if status == "succeeded" else None,
+        )
+
+    sched.on_job_finished(_res("failed", "passcode_timeout"), job_type="backup")
+    dev_st = sched.get_status()["devices"]["willy-iphone"]
+    assert dev_st["last_retry_reason"] == "passcode_timeout"
+    assert dev_st["consecutive_retries"] == 1
+    assert dev_st["failure_backoff_until"] is None
+    assert dev_st["next_retry_at"] == wall["t"] + 12 * 60
+
+    wall["t"] += 11 * 60
+    mono["t"] += 11 * 60
+    sched.tick_once()
+    assert len(started_jobs) == 1
+    wall["t"] += 60
+    mono["t"] += 60
+    sched.tick_once()
+    assert len(started_jobs) == 2
+
+    # 4. device_unreachable job failure uses unreachable_retry_minutes (8m)
+    sched.on_job_finished(_res("failed", "device_unreachable"), job_type="backup")
+    dev_st = sched.get_status()["devices"]["willy-iphone"]
+    assert dev_st["last_retry_reason"] == "device_unreachable"
+    assert dev_st["consecutive_retries"] == 2
+    assert dev_st["next_retry_at"] == wall["t"] + 8 * 60
+
+    # After 8m, unreachable battery probe also sets unreachable_retry_minutes (8m)
+    wall["t"] += 8 * 60
+    mono["t"] += 8 * 60
+    battery_mode["reachable"] = False
+    sched.tick_once()
+    assert len(started_jobs) == 2
+    dev_st = sched.get_status()["devices"]["willy-iphone"]
+    assert dev_st["last_retry_reason"] == "device_unreachable"
+    assert dev_st["next_retry_at"] == wall["t"] + 8 * 60
+    battery_mode["reachable"] = True
+
+    # 5. cancelled sets 15m cooldown
+    sched.on_job_finished(_res("cancelled", "cancelled"), job_type="backup")
+    dev_st = sched.get_status()["devices"]["willy-iphone"]
+    assert dev_st["last_retry_reason"] == "cancelled"
+    assert dev_st["next_retry_at"] == wall["t"] + scheduler.CANCELLED_COOLDOWN_SECONDS
+
+    # 6. pairing_expired sets 24h backoff
+    sched.on_job_finished(_res("failed", "pairing_expired"), job_type="backup")
+    dev_st = sched.get_status()["devices"]["willy-iphone"]
+    assert dev_st["last_retry_reason"] == "pairing_expired"
+    assert dev_st["failure_backoff_until"] == wall["t"] + scheduler.PAIRING_EXPIRED_BACKOFF_SECONDS
+    assert dev_st["next_retry_at"] is None
+
+    # 7. succeeded clears retry counters & backoff and enforces 24h interval
+    #    even if history.json evicts the succeeded entry
+    sched.on_job_finished(_res("succeeded"), job_type="backup")
+    dev_st = sched.get_status()["devices"]["willy-iphone"]
+    assert dev_st["consecutive_retries"] == 0
+    assert dev_st["last_retry_reason"] is None
+    assert dev_st["failure_backoff_until"] is None
+    assert dev_st["next_retry_at"] is None
+    assert dev_st["last_succeeded_at_iso"] == "2027-01-01T03:05:00Z"
+    mgr.last_jobs.clear()
+    sched.tick_once()
+    assert len(started_jobs) == 2
+
+    # 8. Notifications suppressed for benign retries when scheduler enabled, sent when disabled
+    sent: list[dict[str, object]] = []
+
+    def fake_post(
+        _url: str, body: bytes, _headers: dict[str, str], _timeout: float
+    ) -> tuple[int, str]:
+        sent.append(json.loads(body.decode("utf-8")))
+        return (200, "ok")
+
+    disp = notifications.NotificationDispatcher(cfg, http_post=fake_post, now_fn=lambda: wall["t"])
+    assert disp.notify_job_result(_res("failed", "passcode_timeout"), job_type="backup") is False
+    assert disp.notify_job_result(_res("failed", "device_unreachable"), job_type="backup") is False
+    assert sent == []
+    assert disp.notify_job_result(_res("failed", "backup_failed"), job_type="backup") is True
+    assert disp.notify_job_result(_res("failed", "pairing_expired"), job_type="backup") is True
+    assert len(sent) == 2
+
+    # With scheduler disabled, passcode_timeout still notifies
+    config.save_settings(
+        cfg,
+        config.merge_settings_update(config.load_settings(cfg), {"scheduler": {"enabled": False}}),
+    )
+    assert disp.notify_job_result(_res("failed", "passcode_timeout"), job_type="backup") is True
+    assert len(sent) == 3
+
+    # 9. Immediate startup tick and trigger_immediate_check wake background thread promptly
+    tick_called = threading.Event()
+    tick_count = {"n": 0}
+    orig_tick = sched.tick_once
+
+    def counting_tick() -> dict[str, object]:
+        tick_count["n"] += 1
+        if tick_count["n"] >= 1:
+            tick_called.set()
+        return orig_tick()
+
+    sched.tick_once = counting_tick  # type: ignore[method-assign]
+    sched.start()
+    try:
+        assert tick_called.wait(timeout=2.0), "Expected immediate startup tick"
+        before = tick_count["n"]
+        tick_called.clear()
+        sched.trigger_immediate_check()
+        assert tick_called.wait(timeout=2.0), "Expected trigger_immediate_check wake tick"
+        assert tick_count["n"] > before
+    finally:
+        sched.stop(timeout=2.0)
+
+    # 10. /api/settings GET/PUT round-trip for new scheduler fields + clamping
+    srv = server.create_server(cfg, host="127.0.0.1", port=0)
+    port = srv.server_address[1]
+    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread.start()
+    try:
+        st_code, payload = _http_req(
+            port,
+            "PUT",
+            "/api/settings",
+            token=cfg.worker_auth_token,
+            body=json.dumps(
+                {
+                    "scheduler": {
+                        "enabled": True,
+                        "window_enabled": False,
+                        "passcode_retry_minutes": 1,  # clamped to 2
+                        "unreachable_retry_minutes": 999,  # clamped to 180
+                    }
+                }
+            ).encode("utf-8"),
+        )
+        assert st_code == 200
+        saved_sched = payload["settings"]["scheduler"]
+        assert saved_sched["window_enabled"] is False
+        assert saved_sched["passcode_retry_minutes"] == 2
+        assert saved_sched["unreachable_retry_minutes"] == 180
+        assert payload["scheduler_status"]["window_enabled"] is False
+        assert payload["scheduler_status"]["passcode_retry_minutes"] == 2
+        assert payload["scheduler_status"]["unreachable_retry_minutes"] == 180
+
+        st_get, get_payload = _http_req(port, "GET", "/api/settings", token=cfg.worker_auth_token)
+        assert st_get == 200
+        assert get_payload["settings"]["scheduler"]["window_enabled"] is False
+        assert get_payload["settings"]["scheduler"]["passcode_retry_minutes"] == 2
+        assert get_payload["settings"]["scheduler"]["unreachable_retry_minutes"] == 180
+    finally:
+        srv.scheduler.stop(timeout=2.0)
+        srv.shutdown()
+        srv.server_close()
+        thread.join(timeout=2.0)

@@ -512,6 +512,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "scheduler": {
         "enabled": False,
         "interval_hours": 24,
+        "window_enabled": True,
         "window_start": "09:00",
         "window_end": "22:30",
         "timezone": "America/Los_Angeles",
@@ -519,6 +520,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
         "min_battery_percent": 20,
         "require_charging": False,
         "passcode_wait_timeout": 300,
+        "passcode_retry_minutes": 15,
+        "unreachable_retry_minutes": 10,
         "per_device": {},
     },
     "notifications": {
@@ -682,9 +685,14 @@ def _normalize_per_device_entry(
         entry.get("require_charging", base_scheduler["require_charging"]),
         f"scheduler.per_device['{dev_name}'].require_charging",
     )
+    window_enabled = _require_bool(
+        entry.get("window_enabled", base_scheduler["window_enabled"]),
+        f"scheduler.per_device['{dev_name}'].window_enabled",
+    )
     return {
         "enabled": enabled,
         "interval_hours": interval_hours,
+        "window_enabled": window_enabled,
         "window_start": window_start,
         "window_end": window_end,
         "min_battery_percent": min_battery,
@@ -708,6 +716,7 @@ def merge_settings_update(
         for key in (
             "enabled",
             "interval_hours",
+            "window_enabled",
             "window_start",
             "window_end",
             "timezone",
@@ -715,6 +724,8 @@ def merge_settings_update(
             "min_battery_percent",
             "require_charging",
             "passcode_wait_timeout",
+            "passcode_retry_minutes",
+            "unreachable_retry_minutes",
             "per_device",
         ):
             if key in ex_sched:
@@ -753,6 +764,10 @@ def merge_settings_update(
             sched["interval_hours"] = _clamp_int(
                 inc_sched["interval_hours"], 1, 720, "scheduler.interval_hours"
             )
+        if "window_enabled" in inc_sched:
+            sched["window_enabled"] = _require_bool(
+                inc_sched["window_enabled"], "scheduler.window_enabled"
+            )
         if "window_start" in inc_sched:
             sched["window_start"] = validate_hhmm(
                 inc_sched["window_start"], "scheduler.window_start"
@@ -777,6 +792,20 @@ def merge_settings_update(
             sched["passcode_wait_timeout"] = clamp_passcode_wait_timeout(
                 inc_sched["passcode_wait_timeout"]
             )
+        if "passcode_retry_minutes" in inc_sched:
+            sched["passcode_retry_minutes"] = _clamp_int(
+                inc_sched["passcode_retry_minutes"],
+                2,
+                180,
+                "scheduler.passcode_retry_minutes",
+            )
+        if "unreachable_retry_minutes" in inc_sched:
+            sched["unreachable_retry_minutes"] = _clamp_int(
+                inc_sched["unreachable_retry_minutes"],
+                2,
+                180,
+                "scheduler.unreachable_retry_minutes",
+            )
         if "per_device" in inc_sched:
             raw_per_dev = inc_sched["per_device"]
             if not isinstance(raw_per_dev, dict):
@@ -789,6 +818,7 @@ def merge_settings_update(
     sched["interval_hours"] = _clamp_int(
         sched["interval_hours"], 1, 720, "scheduler.interval_hours"
     )
+    sched["window_enabled"] = _require_bool(sched["window_enabled"], "scheduler.window_enabled")
     sched["window_start"] = validate_hhmm(sched["window_start"], "scheduler.window_start")
     sched["window_end"] = validate_hhmm(sched["window_end"], "scheduler.window_end")
     sched["timezone"] = validate_timezone(sched["timezone"])
@@ -802,6 +832,18 @@ def merge_settings_update(
         sched["require_charging"], "scheduler.require_charging"
     )
     sched["passcode_wait_timeout"] = clamp_passcode_wait_timeout(sched["passcode_wait_timeout"])
+    sched["passcode_retry_minutes"] = _clamp_int(
+        sched["passcode_retry_minutes"],
+        2,
+        180,
+        "scheduler.passcode_retry_minutes",
+    )
+    sched["unreachable_retry_minutes"] = _clamp_int(
+        sched["unreachable_retry_minutes"],
+        2,
+        180,
+        "scheduler.unreachable_retry_minutes",
+    )
 
     raw_per_device = sched.get("per_device") or {}
     if not isinstance(raw_per_device, dict):

@@ -1878,6 +1878,8 @@ class WorkerRequestHandler(BaseHTTPRequestHandler):
             merged = merge_settings_update(existing, body)
             saved = save_settings(self.server.config, merged)
             self.server.scheduler.reload_settings()
+            if saved["scheduler"].get("enabled"):
+                self.server.scheduler.trigger_immediate_check()
             self._send_json(
                 HTTPStatus.OK,
                 {

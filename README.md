@@ -119,7 +119,13 @@ All scheduling and alerting features are configured in the Web UI **Settings** t
 
 ### Automated Scheduler & Battery/Charging Guard
 - **Disabled by default** (`scheduler.enabled = false`) so standalone deployments opt in explicitly and external orchestrators never conflict.
-- **Interval & Time Window**: Configure global interval (hours), active `HH:MM`–`HH:MM` window, IANA timezone (e.g., `America/Los_Angeles`), passcode wait timeout, and optional per-device overrides.
+- **Due-Based Catch-Up & Time Window**: Triggers based on time elapsed since `last_succeeded_at` rather than a fixed cron minute. Runs an immediate evaluation shortly after startup and detects host S3 sleep/resume wall-clock jumps so overdue backups trigger right away when the server wakes up. Enable **Restrict backups to active hours** (`window_enabled`) to enforce an `HH:MM`–`HH:MM` quiet-hours window in your IANA timezone, or disable it for 24/7 immediate catch-up.
+- **Smart Retry Loops**: Differentiates failure causes so missed prompts and away phones recover quickly without spamming failure alerts:
+  - `passcode_timeout`: retries after `passcode_retry_minutes` (default `15` min, clamped `2–180`).
+  - `device_unreachable` (job failure or unreachable battery probe): retries after `unreachable_retry_minutes` (default `10` min, clamped `2–180`).
+  - `pairing_expired`: backs off for `24h` (Wi-Fi retry cannot fix an expired pairing record; requires USB re-pair).
+  - General backup/restic failures: backs off for `60m`; cancelled jobs cool down for `15m`.
+  - Scheduled `passcode_timeout` and `device_unreachable` retries suppress noisy `failure` webhook notifications while `scheduler.enabled` is true.
 - **Pre-Backup Battery & Charging Guard**: Queries `com.apple.mobile.battery` over usbmux/RemotePairing before scheduled Wi-Fi runs. Configure minimum battery percentage (`min_battery_percent`) and/or **Require Charging / External Power** (`require_charging`). If conditions aren't met (or the device is unreachable), the scheduled run is skipped cleanly with a cooldown and recorded in scheduler status—while manual **Back Up Now** (`POST /backup`) runs immediately.
 - **Single-Flight & Sleep-Inhibit Safe**: Scheduled backups share `/config/.job.lock` and `/var/run/sleep.wake.manager/inhibit` (`iphone-backup`) with manual and API-triggered jobs.
 
@@ -144,12 +150,12 @@ Only disable **Messages in iCloud** on an iPhone/iPad **after** verifying that l
 
 ---
 
-## 6. Homelab Snippets (Optional — Unraid / Pi HA Coordinator / OpenWrt)
+## 6. Unraid & External Automation Notes (Optional)
 
-Standalone users running the built-in scheduler do not need any of the setup below. Expand the sections below if you run Unraid (`ditto`), an external Raspberry Pi HA coordinator (`rpi-nix-configs`), or declarative OpenWrt static DHCP (`kir-router`).
+Standalone users running the built-in scheduler do not need any of the setup below. Expand the sections below if you run Unraid or trigger backups from an external orchestrator (such as Home Assistant, cron, or a Wake-on-LAN controller).
 
 <details>
-<summary><b>Unraid SMB Share &amp; Sleep-Wake-Manager Notes (<code>ditto</code>)</b></summary>
+<summary><b>Unraid SMB Share &amp; Sleep-Inhibit Notes</b></summary>
 
 Create an Unraid share (e.g. `/mnt/user/backups`) with an `iphone` subdirectory (`/mnt/user/backups/iphone`):
 - **Access mode**: **SMB-only** browsing (**Export: Yes**, **Security: Private** or **Secure**).
@@ -160,31 +166,25 @@ Create an Unraid share (e.g. `/mnt/user/backups`) with an `iphone` subdirectory 
 </details>
 
 <details>
-<summary><b>OpenWrt Static DHCP Lease (<code>kir-router</code>)</b></summary>
+<summary><b>Static DHCP Reservation</b></summary>
 
-Each iOS device needs a stable LAN IP for reliable Wi-Fi discovery. On the iPhone/iPad, set **Settings -> Wi-Fi -> (i) -> Private Wi-Fi Address** to **Fixed** (or **Off**).
-
-In `openwrt/hosts/kir-router/dhcp.nix`:
-```nix
-  (uci.mkHost {
-    name = "willy-iphone";
-    dns = 1;
-    mac = "@MAC_WILLY_IPHONE@";
-    ip = "192.168.1.50";
-  })
-```
-
-In `openwrt/secrets.env` (gitignored):
-```ini
-MAC_WILLY_IPHONE=XX:XX:XX:XX:XX:XX
-```
+Assigning each iOS device a stable LAN IP improves Wi-Fi discovery reliability. On the iPhone/iPad, set **Settings -> Wi-Fi -> (i) -> Private Wi-Fi Address** to **Fixed** (or **Off**), then add a static DHCP reservation for the device in your router.
 
 </details>
 
 <details>
-<summary><b>External Raspberry Pi HA Coordinator (<code>rpi-nix-configs</code>)</b></summary>
+<summary><b>External API Triggering (Home Assistant / Cron / WoL Orchestrator)</b></summary>
 
-If using the external Keepalived-HA Raspberry Pi coordinator (`iphone-backup-coordinator`), keep the built-in scheduler disabled (`scheduler.enabled = false`) and run `sudo rpi-set-iphone-backup` on the Pi nodes to point at `http://<unraid-ip>:9872` with matching `WORKER_AUTH_TOKEN`.
+If you trigger backups externally (for example from a Wake-on-LAN coordinator or Home Assistant), leave the built-in scheduler disabled (`scheduler.enabled = false`) and call `POST /backup`:
+
+```bash
+curl -fsS -X POST "http://<host>:9872/backup" \
+  -H "Authorization: Bearer <WORKER_AUTH_TOKEN>" \
+  -H "Content-Type: application/json" \
+  -d '{"device":"my-iphone","usb_mode":false}'
+```
+
+Poll `GET /status` to track job progress and completion.
 
 </details>
 

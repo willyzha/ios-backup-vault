@@ -382,6 +382,15 @@ class NotificationDispatcher:
 
         if result.status == "failed":
             err_code = result.error_code or "backup_failed"
+            sched_enabled = bool((settings.get("scheduler") or {}).get("enabled", False))
+            if sched_enabled and err_code in ("passcode_timeout", "device_unreachable"):
+                logger.debug(
+                    "Suppressing failure notification for %s (%s) "
+                    "while scheduler retry loop is active",
+                    result.device,
+                    err_code,
+                )
+                return False
             if err_code == "pairing_expired":
                 if not (events.get("pairing_expired", True) or events.get("failure", True)):
                     return False

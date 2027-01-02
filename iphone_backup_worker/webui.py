@@ -1796,10 +1796,10 @@ _INDEX_HTML = r"""<!doctype html>
             <form id="pair-form">
               <div class="field">
                 <label for="pair-name">Device Name (letters, numbers, dashes)</label>
-                <input id="pair-name" type="text" placeholder="willy-iphone" pattern="[A-Za-z0-9][A-Za-z0-9._-]{0,63}" required>
+                <input id="pair-name" type="text" placeholder="my-iphone" pattern="[A-Za-z0-9][A-Za-z0-9._-]{0,63}" required>
               </div>
               <div class="field">
-                <label for="pair-ip">Static LAN IP on Pikachu (optional now, recommended)</label>
+                <label for="pair-ip">Static LAN IP (optional, recommended for Wi-Fi backups)</label>
                 <input id="pair-ip" type="text" placeholder="192.168.1.50">
               </div>
               <div class="field">
@@ -1928,12 +1928,16 @@ _INDEX_HTML = r"""<!doctype html>
             <span id="sched-state-pill" class="pill">Disabled</span>
           </div>
           <div class="callout info">
-            <strong>External Pi Coordinator Users:</strong> Built-in scheduling is <strong>disabled by default</strong>. Keep it disabled if you run the Raspberry Pi HA coordinator so the two schedulers never compete.
+            <strong>External Trigger / API Users:</strong> Built-in scheduling is <strong>disabled by default</strong>. Keep it disabled if you trigger backups from an external orchestrator (Home Assistant, cron, or Wake-on-LAN controller) so the two schedulers never compete.
           </div>
           <form id="scheduler-form">
             <label class="checkbox-row">
               <input id="sched-enabled" type="checkbox">
               <span><strong>Enable built-in automated backups</strong></span>
+            </label>
+            <label class="checkbox-row">
+              <input id="sched-window-enabled" type="checkbox" checked>
+              <span><strong>Restrict backups to active hours</strong> (uncheck for 24/7 immediate catch-up whenever the server wakes up)</span>
             </label>
             <div class="row form-stack-mobile">
               <div class="field">
@@ -1968,6 +1972,16 @@ _INDEX_HTML = r"""<!doctype html>
               <div class="field">
                 <label for="sched-passcode-timeout">Passcode Wait Timeout (30–1800s)</label>
                 <input id="sched-passcode-timeout" type="number" min="30" max="1800" value="300" required>
+              </div>
+            </div>
+            <div class="row form-stack-mobile">
+              <div class="field">
+                <label for="sched-passcode-retry">Passcode Retry (2–180 min)</label>
+                <input id="sched-passcode-retry" type="number" min="2" max="180" value="15" required>
+              </div>
+              <div class="field">
+                <label for="sched-unreachable-retry">Unreachable Retry (2–180 min)</label>
+                <input id="sched-unreachable-retry" type="number" min="2" max="180" value="10" required>
               </div>
             </div>
 
@@ -2160,28 +2174,28 @@ _INDEX_HTML = r"""<!doctype html>
           </form>
         </section>
 
-        <details id="homelab-snippets-details" class="card">
+        <details id="api-snippets-details" class="card">
           <summary>
             <span class="summary-title">
               <span class="summary-caret">&#9656;</span>
-              Personal Homelab Config Snippets (Copy-Paste)
+              External API &amp; Automation Snippets
             </span>
-            <span class="hint" style="margin:0;">Optional Pi coordinator &amp; OpenWrt DHCP helpers</span>
+            <span class="hint" style="margin:0;">Optional cURL &amp; DEVICES env helpers</span>
           </summary>
           <div style="margin-top:0.75rem;">
             <p class="hint">
-              For setups running the external Raspberry Pi HA coordinator (<code>kir-pi-primary</code>, <code>kir-pi-secondary</code>) and OpenWrt (<code>kir-router</code>), copy these snippets after assigning static IPs above.
+              Use these helpers if triggering backups from an external orchestrator (Home Assistant, cron, or Wake-on-LAN controller) while keeping the built-in scheduler disabled.
             </p>
             <div class="code-head">
-              <h3>Pi Coordinator (<code>sudo rpi-set-iphone-backup</code>)</h3>
-              <button id="copy-pis-btn" class="secondary sm" type="button">Copy</button>
+              <h3>Trigger Wi-Fi Backup (<code>POST /backup</code>)</h3>
+              <button id="copy-api-btn" class="secondary sm" type="button">Copy</button>
             </div>
-            <pre id="snippet-pis" class="mono"># Pair a device with a static IP above to generate DEVICES=...</pre>
+            <pre id="snippet-api" class="mono"># Pair a device above to generate a POST /backup cURL example</pre>
             <div class="code-head">
-              <h3>OpenWrt Static Leases (<code>openwrt/hosts/kir-router/dhcp.nix</code>)</h3>
-              <button id="copy-dhcp-btn" class="secondary sm" type="button">Copy</button>
+              <h3>Configured Devices (<code>DEVICES</code> env)</h3>
+              <button id="copy-devices-env-btn" class="secondary sm" type="button">Copy</button>
             </div>
-            <pre id="snippet-dhcp" class="mono"># Pair a device with a static IP above to generate dhcp.nix snippets</pre>
+            <pre id="snippet-devices-env" class="mono"># Pair a device above to generate DEVICES=...</pre>
           </div>
         </details>
       </div>
@@ -3671,17 +3685,19 @@ _INDEX_HTML = r"""<!doctype html>
 
         renderManageDevices(data, busy);
 
-        const withIp = data.devices.filter((d) => d.ip);
-        if (!withIp.length) {
-          $("snippet-pis").textContent = "# Pair a device with a static IP above to generate DEVICES=...";
-          $("snippet-dhcp").textContent = "# Pair a device with a static IP above to generate dhcp.nix snippets";
+        const devsAll = Array.isArray(data.devices) ? data.devices : [];
+        if (!devsAll.length) {
+          $("snippet-api").textContent = "# Pair a device above to generate a POST /backup cURL example";
+          $("snippet-devices-env").textContent = "# Pair a device above to generate DEVICES=...";
         } else {
-          const devStr = withIp.map((d) => d.name + "=" + d.ip).join(",");
-          $("snippet-pis").textContent = 'DEVICES="' + devStr + '"\n# Run on both 192.168.1.12 and 192.168.1.11:\nsudo rpi-set-iphone-backup "' + devStr + '"';
-          $("snippet-dhcp").textContent = withIp.map((d) => {
-            const macVar = "MAC_" + d.name.toUpperCase().replace(/[^A-Z0-9]+/g, "_");
-            return '  (uci.mkHost {\n    name = "' + d.name + '";\n    dns = 1;\n    mac = "@' + macVar + '@";\n    ip = "' + d.ip + '";\n  })';
-          }).join("\n");
+          const originUrl = (window.location && window.location.origin && window.location.origin.indexOf("http") === 0)
+            ? window.location.origin
+            : "http://<host>:9872";
+          $("snippet-api").textContent = devsAll.map((d) => {
+            return 'curl -fsS -X POST "' + originUrl + '/backup" \\\n  -H "Authorization: Bearer <WORKER_AUTH_TOKEN>" \\\n  -H "Content-Type: application/json" \\\n  -d \'{"device":"' + d.name + '","usb_mode":false}\'';
+          }).join("\n\n");
+          const envStr = devsAll.map((d) => d.name + "=" + d.udid + (d.ip ? "@" + d.ip : "")).join(",");
+          $("snippet-devices-env").textContent = 'DEVICES="' + envStr + '"';
         }
       }
 
@@ -3796,6 +3812,7 @@ _INDEX_HTML = r"""<!doctype html>
           fieldsWrap.className = "ov-fields" + (hasOv ? "" : " hidden");
           fieldsWrap.style.marginTop = "0.6rem";
           const valEnabled = hasOv ? Boolean(ov.enabled) : true;
+          const valWinEnabled = (hasOv && typeof ov.window_enabled === "boolean") ? ov.window_enabled : (sched.window_enabled !== false);
           const valInterval = hasOv ? ov.interval_hours : (sched.interval_hours || 24);
           const valStart = hasOv ? ov.window_start : (sched.window_start || "09:00");
           const valEnd = hasOv ? ov.window_end : (sched.window_end || "22:30");
@@ -3804,15 +3821,25 @@ _INDEX_HTML = r"""<!doctype html>
 
           fieldsWrap.innerHTML =
             '<label class="checkbox-row"><input type="checkbox" class="ov-enabled"' + (valEnabled ? " checked" : "") + '><span>Schedule enabled for this device</span></label>' +
+            '<label class="checkbox-row"><input type="checkbox" class="ov-win-enabled"' + (valWinEnabled ? " checked" : "") + '><span>Restrict to active hours</span></label>' +
             '<div class="row form-stack-mobile">' +
             '<div class="field"><label>Interval (hours)</label><input type="number" class="ov-interval" min="1" max="720" value="' + escapeHtml(String(valInterval)) + '"></div>' +
-            '<div class="field"><label>Window Start</label><input type="time" class="ov-start" value="' + escapeHtml(String(valStart)) + '"></div>' +
-            '<div class="field"><label>Window End</label><input type="time" class="ov-end" value="' + escapeHtml(String(valEnd)) + '"></div>' +
+            '<div class="field"><label>Window Start</label><input type="time" class="ov-start" value="' + escapeHtml(String(valStart)) + '"' + (valWinEnabled ? "" : " disabled") + '></div>' +
+            '<div class="field"><label>Window End</label><input type="time" class="ov-end" value="' + escapeHtml(String(valEnd)) + '"' + (valWinEnabled ? "" : " disabled") + '></div>' +
             '</div>' +
             '<div class="row form-stack-mobile" style="align-items:flex-end;">' +
             '<div class="field field-narrow" style="margin-bottom:0;"><label>Min Battery %</label><input type="number" class="ov-bat" min="0" max="100" value="' + escapeHtml(String(valBat)) + '"></div>' +
             '<label class="checkbox-row" style="margin-bottom:0.35rem;"><input type="checkbox" class="ov-chg"' + (valChg ? " checked" : "") + '><span>Require charging</span></label>' +
             '</div>';
+
+          const ovWinCb = fieldsWrap.querySelector(".ov-win-enabled");
+          const ovStartEl = fieldsWrap.querySelector(".ov-start");
+          const ovEndEl = fieldsWrap.querySelector(".ov-end");
+          ovWinCb.addEventListener("change", () => {
+            const on = Boolean(ovWinCb.checked);
+            ovStartEl.disabled = !on;
+            ovEndEl.disabled = !on;
+          });
 
           toggleCb.addEventListener("change", () => {
             fieldsWrap.classList.toggle("hidden", !toggleCb.checked);
@@ -3822,17 +3849,30 @@ _INDEX_HTML = r"""<!doctype html>
         }
       }
 
+      function updateSchedWindowInputs() {
+        const winOn = Boolean($("sched-window-enabled").checked);
+        $("sched-win-start").disabled = !winOn;
+        $("sched-win-end").disabled = !winOn;
+      }
+
       function renderSchedulerStatus(schedStatus, settingsObj) {
         const pill = $("sched-state-pill");
         const summary = $("sched-status-summary");
         const list = $("sched-status-list");
         const st = schedStatus || {};
         const enabled = Boolean(st.enabled);
+        const winEnabled = st.window_enabled !== false;
+        const pcRetry = st.passcode_retry_minutes != null ? st.passcode_retry_minutes : 15;
+        const unRetry = st.unreachable_retry_minutes != null ? st.unreachable_retry_minutes : 10;
         pill.textContent = enabled ? (st.running ? "Active" : "Enabled") : "Disabled";
         pill.className = "pill " + (enabled ? "ok" : "");
-        summary.textContent = enabled
-          ? ("Window " + (st.window_start || "09:00") + "\u2013" + (st.window_end || "22:30") + " (" + (st.timezone || "UTC") + ") \u00b7 every " + (st.interval_hours || 24) + "h")
-          : "Built-in scheduler disabled (manual / Pi coordinator mode)";
+        if (!enabled) {
+          summary.textContent = "Built-in scheduler disabled (manual / external trigger mode)";
+        } else if (!winEnabled) {
+          summary.textContent = "Anytime (24/7 catch-up) \u00b7 every " + (st.interval_hours || 24) + "h \u00b7 retry " + pcRetry + "m/" + unRetry + "m";
+        } else {
+          summary.textContent = "Window " + (st.window_start || "09:00") + "\u2013" + (st.window_end || "22:30") + " (" + (st.timezone || "UTC") + ") \u00b7 every " + (st.interval_hours || 24) + "h \u00b7 retry " + pcRetry + "m/" + unRetry + "m";
+        }
 
         const devs = (lastDevicesData && lastDevicesData.devices) ? lastDevicesData.devices : [];
         const statusDevices = (st.devices && typeof st.devices === "object") ? st.devices : {};
@@ -3851,16 +3891,35 @@ _INDEX_HTML = r"""<!doctype html>
           const devInfo = devs.find((d) => d.name === name);
           const ov = overrides[name];
           const devEnabled = enabled && (!ov || ov.enabled !== false);
+          const devWinEnabled = (ov && typeof ov.window_enabled === "boolean") ? ov.window_enabled : winEnabled;
           const intervalH = (ov && ov.interval_hours) ? ov.interval_hours : (st.interval_hours || 24);
-          let nextTxt = devEnabled ? "Ready in next window" : "Disabled";
-          if (devEnabled && ds.failure_backoff_until_iso) {
-            nextTxt = "Failure backoff until " + fmtLocalTime(ds.failure_backoff_until_iso);
-          } else if (devEnabled && ds.next_retry_at_iso) {
-            nextTxt = "Retry at " + fmtLocalTime(ds.next_retry_at_iso);
-          } else if (devEnabled && devInfo && devInfo.last_backup_at) {
-            const nextMs = Date.parse(devInfo.last_backup_at) + Number(intervalH) * 3600 * 1000;
+          const nowMs = Date.now();
+          const backoffMs = ds.failure_backoff_until_iso ? Date.parse(ds.failure_backoff_until_iso) : NaN;
+          const retryMs = ds.next_retry_at_iso ? Date.parse(ds.next_retry_at_iso) : NaN;
+          const lastOkIso = ds.last_succeeded_at_iso || (devInfo && devInfo.last_backup_at) || null;
+          let nextTxt = devEnabled ? (devWinEnabled ? "Ready in next window" : "Due now") : "Disabled";
+          if (devEnabled && !Number.isNaN(backoffMs) && backoffMs > nowMs) {
+            if (ds.last_retry_reason === "pairing_expired") {
+              nextTxt = "Pairing expired (USB re-pair)";
+            } else {
+              nextTxt = "Failure backoff until " + fmtLocalTime(ds.failure_backoff_until_iso);
+            }
+          } else if (devEnabled && !Number.isNaN(retryMs) && retryMs > nowMs) {
+            if (ds.last_retry_reason === "passcode_timeout") {
+              nextTxt = "Passcode retry at " + fmtLocalTime(ds.next_retry_at_iso);
+            } else if (ds.last_retry_reason === "device_unreachable") {
+              nextTxt = "Wi-Fi retry at " + fmtLocalTime(ds.next_retry_at_iso);
+            } else if (ds.last_retry_reason === "cancelled") {
+              nextTxt = "Cooldown until " + fmtLocalTime(ds.next_retry_at_iso);
+            } else {
+              nextTxt = "Retry at " + fmtLocalTime(ds.next_retry_at_iso);
+            }
+          } else if (devEnabled && lastOkIso) {
+            const nextMs = Date.parse(lastOkIso) + Number(intervalH) * 3600 * 1000;
             if (!Number.isNaN(nextMs)) {
-              nextTxt = nextMs <= Date.now() ? "Due in window" : ("Due " + fmtLocalTime(new Date(nextMs).toISOString()));
+              nextTxt = nextMs <= nowMs
+                ? (devWinEnabled ? "Due in window" : "Due now")
+                : ("Due " + fmtLocalTime(new Date(nextMs).toISOString()));
             }
           }
 
@@ -3892,14 +3951,18 @@ _INDEX_HTML = r"""<!doctype html>
         const notif = settings.notifications || {};
 
         $("sched-enabled").checked = Boolean(sched.enabled);
+        $("sched-window-enabled").checked = sched.window_enabled !== false;
         $("sched-interval").value = String(sched.interval_hours != null ? sched.interval_hours : 24);
         $("sched-win-start").value = sched.window_start || "09:00";
         $("sched-win-end").value = sched.window_end || "22:30";
         $("sched-tz").value = sched.timezone || "America/Los_Angeles";
         $("sched-passcode-timeout").value = String(sched.passcode_wait_timeout != null ? sched.passcode_wait_timeout : 300);
+        $("sched-passcode-retry").value = String(sched.passcode_retry_minutes != null ? sched.passcode_retry_minutes : 15);
+        $("sched-unreachable-retry").value = String(sched.unreachable_retry_minutes != null ? sched.unreachable_retry_minutes : 10);
         $("sched-battery-guard").checked = sched.battery_guard_enabled !== false;
         $("sched-min-battery").value = String(sched.min_battery_percent != null ? sched.min_battery_percent : 20);
         $("sched-require-charging").checked = Boolean(sched.require_charging);
+        updateSchedWindowInputs();
         renderPerDeviceOverrides(settings);
         renderSchedulerStatus(payload.scheduler_status, settings);
 
@@ -3949,6 +4012,7 @@ _INDEX_HTML = r"""<!doctype html>
           if (!devName || !ovToggle || !ovToggle.checked) continue;
           perDevice[devName] = {
             enabled: Boolean(card.querySelector(".ov-enabled").checked),
+            window_enabled: Boolean(card.querySelector(".ov-win-enabled").checked),
             interval_hours: parseInt(card.querySelector(".ov-interval").value, 10) || 24,
             window_start: card.querySelector(".ov-start").value || "09:00",
             window_end: card.querySelector(".ov-end").value || "22:30",
@@ -3959,11 +4023,14 @@ _INDEX_HTML = r"""<!doctype html>
         return {
           scheduler: {
             enabled: Boolean($("sched-enabled").checked),
+            window_enabled: Boolean($("sched-window-enabled").checked),
             interval_hours: parseInt($("sched-interval").value, 10) || 24,
             window_start: $("sched-win-start").value || "09:00",
             window_end: $("sched-win-end").value || "22:30",
             timezone: $("sched-tz").value.trim() || "America/Los_Angeles",
             passcode_wait_timeout: parseInt($("sched-passcode-timeout").value, 10) || 300,
+            passcode_retry_minutes: parseInt($("sched-passcode-retry").value, 10) || 15,
+            unreachable_retry_minutes: parseInt($("sched-unreachable-retry").value, 10) || 10,
             battery_guard_enabled: Boolean($("sched-battery-guard").checked),
             min_battery_percent: parseInt($("sched-min-battery").value, 10) || 0,
             require_charging: Boolean($("sched-require-charging").checked),
@@ -4142,14 +4209,15 @@ _INDEX_HTML = r"""<!doctype html>
         ev.stopPropagation();
         copyText($("live-log-pre").textContent || "", $("copy-log-btn"), "Copied");
       });
-      $("copy-pis-btn").addEventListener("click", () => {
-        copyText($("snippet-pis").textContent || "", $("copy-pis-btn"), "Copied");
+      $("copy-api-btn").addEventListener("click", () => {
+        copyText($("snippet-api").textContent || "", $("copy-api-btn"), "Copied");
       });
-      $("copy-dhcp-btn").addEventListener("click", () => {
-        copyText($("snippet-dhcp").textContent || "", $("copy-dhcp-btn"), "Copied");
+      $("copy-devices-env-btn").addEventListener("click", () => {
+        copyText($("snippet-devices-env").textContent || "", $("copy-devices-env-btn"), "Copied");
       });
 
       $("notif-provider").addEventListener("change", updateNotifProviderVisibility);
+      $("sched-window-enabled").addEventListener("change", updateSchedWindowInputs);
       $("sched-refresh-btn").addEventListener("click", () => refreshSettings());
 
       $("scheduler-form").addEventListener("submit", async (ev) => {
